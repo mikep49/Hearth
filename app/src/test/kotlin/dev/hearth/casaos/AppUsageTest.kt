@@ -159,6 +159,14 @@ class AppUsageSourceTest {
         assertTrue("nothing was run", commands.isEmpty())
     }
 
+    @Test fun `a password typed on the Terminal tab works without being remembered`() = runBlocking {
+        trust()
+        val s = source { profile(password = null).withTyped("secret") }
+        assertEquals(1, s.sample().size)
+        s.close()
+        assertEquals("a remembered password stays as it is", "secret", profile().withTyped("other").password)
+    }
+
     @Test fun `reads usage over one login`() = runBlocking {
         trust()
         val s = source()

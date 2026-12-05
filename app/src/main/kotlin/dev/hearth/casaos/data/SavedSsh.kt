@@ -33,7 +33,7 @@ class SavedSsh(
         if (p.username.isBlank() || auth == null) {
             close()
             throw SshUnavailable(
-                "Sign in on the Terminal tab with an SSH key, or with \"Remember password\" on, to $purpose.",
+                "Sign in on the Terminal tab to $purpose. With an SSH key, or \"Remember password\" on, it keeps working after Hearth closes.",
                 needsSignIn = true,
             )
         }

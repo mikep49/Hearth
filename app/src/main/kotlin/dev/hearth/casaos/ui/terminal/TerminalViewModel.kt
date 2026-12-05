@@ -260,6 +260,8 @@ class TerminalViewModel(
                     password = form.password.takeIf { form.remember && it.isNotEmpty() },
                     useKey = form.method == SshMethod.Key,
                 ),
+                // Lets the Task manager and the Tailscale page sign in too until Hearth closes, even unremembered.
+                typedPassword = form.password.takeIf { form.method == SshMethod.Password && it.isNotEmpty() },
             )
             attach(opened)
         }

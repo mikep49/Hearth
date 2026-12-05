@@ -364,7 +364,7 @@ private fun MainShell(
         val dashboardFactory = viewModelFactory {
             initializer {
                 val server = session.baseUrl.toHttpUrl().host
-                DashboardViewModel(client, AppUsageSource({ container.ssh.load(server) }, container.ssh))
+                DashboardViewModel(client, AppUsageSource({ container.ssh.loadForReading(server) }, container.ssh))
             }
         }
         Row(Modifier.fillMaxSize()) {
@@ -589,7 +589,7 @@ private fun MainShell(
             val vm: TailscaleViewModel = viewModel(key = "tailscale$key", factory = viewModelFactory {
                 initializer {
                     val server = session.baseUrl.toHttpUrl().host
-                    TailscaleViewModel(server, TailscaleSource({ container.ssh.load(server) }, container.ssh), container.phoneTailscale)
+                    TailscaleViewModel(server, TailscaleSource({ container.ssh.loadForReading(server) }, container.ssh), container.phoneTailscale)
                 }
             })
             // The server's side is read over SSH, and only while this page is open.

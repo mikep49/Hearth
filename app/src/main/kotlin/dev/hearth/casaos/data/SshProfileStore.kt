@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * What the Saved logins page shows of one server's SSH login: [address] is `user@host`, with the port if it
@@ -26,6 +27,9 @@ data class SshProfile(
     /** What to sign in with when nobody is there to type, or null if nothing usable is saved. */
     val savedAuth: SshAuth?
         get() = if (useKey) key?.let(SshAuth::Key) else password?.let(SshAuth::Password)
+
+    /** This profile, with [typed] standing in for a password that wasn't remembered. */
+    fun withTyped(typed: String?): SshProfile = if (password == null && typed != null) copy(password = typed) else this
 }
 
 /**
@@ -38,6 +42,13 @@ class SshProfileStore(context: Context, private val box: Secrets = SecretBox()) 
 
     /** Each server [forget] was called for. */
     val forgotten: SharedFlow<String> = _forgotten.asSharedFlow()
+
+    /**
+     * Passwords last signed in with on the Terminal tab without "Remember password", by server. Kept in memory
+     * only, until Hearth closes or the server is signed out, so the Task manager and the Tailscale page can read
+     * the server meanwhile.
+     */
+    private val typed = ConcurrentHashMap<String, String>()
 
     /** [server] is the CasaOS server's host; the SSH host defaults to it. */
     fun load(server: String): SshProfile {
@@ -58,8 +69,18 @@ class SshProfileStore(context: Context, private val box: Secrets = SecretBox()) 
         return SshKey(private, prefs.getString("$server/key_passphrase", null)?.let(box::decrypt), public)
     }
 
-    /** Saves everything but the key, which [saveKey] stores as soon as the user adds it. */
-    fun save(server: String, profile: SshProfile) {
+    /**
+     * What Hearth signs in with when reading the server in the background: [load], or with the password from
+     * this run's Terminal sign-in when it wasn't remembered.
+     */
+    fun loadForReading(server: String): SshProfile = load(server).withTyped(typed[server])
+
+    /**
+     * Saves everything but the key, which [saveKey] stores as soon as the user adds it. [typedPassword] is the
+     * password just signed in with; when [profile] doesn't remember it, it's kept in memory for [loadForReading].
+     */
+    fun save(server: String, profile: SshProfile, typedPassword: String? = null) {
+        if (profile.password == null && typedPassword != null) typed[server] = typedPassword else typed.remove(server)
         prefs.edit()
             .putString("$server/host", profile.host)
             .putInt("$server/port", profile.port)
@@ -89,6 +110,7 @@ class SshProfileStore(context: Context, private val box: Secrets = SecretBox()) 
 
     /** Forgets the remembered SSH password and key for [server] (the CasaOS server's host), e.g. when signing out of it. */
     fun forgetSecrets(server: String) {
+        typed.remove(server)
         prefs.edit().apply {
             remove("$server/password")
             remove("$server/use_key")
@@ -114,6 +136,7 @@ class SshProfileStore(context: Context, private val box: Secrets = SecretBox()) 
      * the key. The server's identity stays trusted. An open terminal hears of it through [forgotten].
      */
     fun forget(server: String) {
+        typed.remove(server)
         prefs.edit().apply {
             (PROFILE_FIELDS + KEY_FIELDS).forEach { remove("$server/$it") }
         }.apply()

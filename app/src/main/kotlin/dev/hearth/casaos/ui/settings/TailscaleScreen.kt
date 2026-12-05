@@ -408,7 +408,7 @@ private fun InfoRow(label: String, value: String, copy: Boolean = false, dot: Co
 
 /** A message in place of the server's details, with a way to the Terminal tab when signing in there fixes it. */
 @Composable
-private fun Notice(text: String, onOpenTerminal: (() -> Unit)? = null) {
+internal fun Notice(text: String, onOpenTerminal: (() -> Unit)? = null) {
     HearthCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(CardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -422,7 +422,7 @@ private fun Notice(text: String, onOpenTerminal: (() -> Unit)? = null) {
     }
 }
 
-private fun copyToClipboard(context: Context, label: String, text: String) {
+internal fun copyToClipboard(context: Context, label: String, text: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
     // Android 13 and later confirm a copy on their own.
@@ -456,5 +456,5 @@ internal fun osName(os: String): String = when (os.lowercase()) {
     else -> os
 }
 
-private fun formatDate(instant: Instant): String =
+internal fun formatDate(instant: Instant): String =
     DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(instant)

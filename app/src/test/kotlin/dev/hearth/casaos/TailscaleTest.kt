@@ -15,11 +15,14 @@ import dev.hearth.casaos.data.serverRoute
 import dev.hearth.casaos.data.tailscaleContainer
 import dev.hearth.casaos.data.tailscaleError
 import dev.hearth.casaos.ui.settings.ConnectionSummary
+import dev.hearth.casaos.ui.settings.PathKind
+import dev.hearth.casaos.ui.settings.PathLabel
 import dev.hearth.casaos.ui.settings.ServerTailscale
 import dev.hearth.casaos.ui.settings.TailscaleState
 import dev.hearth.casaos.ui.settings.connectionSummary
 import dev.hearth.casaos.ui.settings.exitNodeText
 import dev.hearth.casaos.ui.settings.failed
+import dev.hearth.casaos.ui.settings.pathLabel
 import dev.hearth.casaos.ui.settings.pathText
 import kotlinx.coroutines.runBlocking
 import org.apache.sshd.common.config.keys.PublicKeyEntry
@@ -236,6 +239,16 @@ class TailscalePageTest {
     @Test fun `other routes say Tailscale isn't in use`() {
         assertEquals(ConnectionSummary.Kind.Local, summary(ServerRoute.LocalNetwork, phoneOn, ready).kind)
         assertEquals(ConnectionSummary.Kind.Other, summary(ServerRoute.Other, PhoneTailscale(), ServerTailscale.NotInstalled, address = null).kind)
+    }
+
+    @Test fun `the sheet on Home labels the line between the phone and the server`() {
+        val (phone, laptop, vps) = status.peers
+        assertEquals(PathLabel("Direct", PathKind.Direct), pathLabel(ready, phone))
+        assertEquals(PathLabel("Relay · NYC", PathKind.Relayed), pathLabel(ready, laptop))
+        assertEquals(PathLabel("Relayed", PathKind.Relayed), pathLabel(ready, laptop.copy(relay = null)))
+        assertEquals(PathLabel("Idle", PathKind.Unknown), pathLabel(ready, vps))
+        assertEquals("not read yet", PathLabel("Checking…", PathKind.Unknown), pathLabel(ServerTailscale.Loading, null))
+        assertEquals("the phone isn't among the server's devices", PathLabel("Tailnet", PathKind.Unknown), pathLabel(ready, null))
     }
 
     @Test fun `a failed reading keeps the last status, but sign-in problems replace it`() {

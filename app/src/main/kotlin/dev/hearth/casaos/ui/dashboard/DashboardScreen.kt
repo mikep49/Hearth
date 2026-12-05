@@ -309,6 +309,7 @@ class DashboardViewModel(
  * page shows under that, in order and at what size, as arranged in Customize Home, which [onCustomize] opens.
  * [shortcuts] are the apps chosen for the App shortcuts widget there, null until any are. [onOpenApp] opens a
  * running app's web page, and [onOpenApps] goes to the Apps tab, for the apps that don't fit on the widget.
+ * While the server answers through Tailscale, the connection bar calls [onOpenTailscale] instead of [onOpenServers].
  */
 @Composable
 fun DashboardScreen(
@@ -325,6 +326,7 @@ fun DashboardScreen(
     onCustomize: () -> Unit,
     onOpenApp: (app: InstalledApp, url: String) -> Unit,
     onOpenApps: () -> Unit,
+    onOpenTailscale: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -353,12 +355,14 @@ fun DashboardScreen(
             }
         },
         onMoreShortcuts = onOpenApps,
+        onOpenTailscale = onOpenTailscale,
     )
 }
 
 /**
  * Home for the readings in [state]. [shortcuts] are the apps the App shortcuts widget shows, null until
  * they're read; [onShortcut] is a tap on one, and [onMoreShortcuts] a tap on the button for those that don't fit.
+ * [onOpenTailscale] is a tap on the connection bar while the server answers through Tailscale.
  */
 @Composable
 internal fun HomeContent(
@@ -373,6 +377,7 @@ internal fun HomeContent(
     shortcuts: List<InstalledApp>? = null,
     onShortcut: (InstalledApp) -> Unit = {},
     onMoreShortcuts: () -> Unit = {},
+    onOpenTailscale: (() -> Unit)? = null,
 ) {
     val stats = state.stats
     // Read again with each reading, so a Hearth left open all day, as a tablet's home screen is, keeps up with the clock.
@@ -394,7 +399,10 @@ internal fun HomeContent(
                 stats == null -> Link.Connecting
                 else -> Link.Connected
             }
-            ConnectionBar(serverLabel, route, link, onOpenServers)
+            // Connected through Tailscale, the bar shows how; the sheet it opens can still switch servers.
+            val tailscale = onOpenTailscale.takeIf { route == ServerRoute.Tailscale && link == Link.Connected }
+            if (tailscale != null) ConnectionBar(serverLabel, route, link, tailscale, "Show Tailscale details")
+            else ConnectionBar(serverLabel, route, link, onOpenServers, "Switch server")
 
             ServerUnreachable(state)
 
@@ -549,10 +557,10 @@ private enum class Link { Connecting, Connected, Offline }
 
 /**
  * The bar under the greeting: whether the server is answering, and the address Hearth reaches it at.
- * Tapping it switches to another server.
+ * Tapping it calls [onClick], which [action] describes to accessibility services.
  */
 @Composable
-private fun ConnectionBar(address: String, route: ServerRoute, link: Link, onOpenServers: () -> Unit) {
+private fun ConnectionBar(address: String, route: ServerRoute, link: Link, onClick: () -> Unit, action: String) {
     val (label, color) = when (link) {
         Link.Connecting -> "Connecting…" to MaterialTheme.colorScheme.onSurfaceVariant
         Link.Connected -> "Connected" to MaterialTheme.hearth.good
@@ -565,8 +573,8 @@ private fun ConnectionBar(address: String, route: ServerRoute, link: Link, onOpe
         else -> Icons.Rounded.Public
     }
     HearthCard(
-        Modifier.fillMaxWidth().semantics { onClick("Switch server") { onOpenServers(); true } },
-        onClick = onOpenServers,
+        Modifier.fillMaxWidth().semantics { onClick(action) { onClick(); true } },
+        onClick = onClick,
     ) {
         Row(
             Modifier.heightIn(min = 56.dp).padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),

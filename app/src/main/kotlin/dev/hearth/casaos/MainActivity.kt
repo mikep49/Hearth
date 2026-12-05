@@ -118,6 +118,7 @@ import dev.hearth.casaos.ui.settings.SavedLoginsScreen
 import dev.hearth.casaos.ui.settings.NotificationsScreen
 import dev.hearth.casaos.ui.settings.SecurityScreen
 import dev.hearth.casaos.ui.settings.TailscaleScreen
+import dev.hearth.casaos.ui.settings.TailscaleSheet
 import dev.hearth.casaos.ui.settings.TailscaleViewModel
 import dev.hearth.casaos.ui.settings.SettingsScreen
 import dev.hearth.casaos.ui.settings.SettingsViewModel
@@ -319,6 +320,8 @@ private fun MainShell(
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
     var customizeHomeOpen by rememberSaveable { mutableStateOf(false) }
     var tailscaleOpen by rememberSaveable { mutableStateOf(false) }
+    // The Tailscale sheet that Home's connection bar opens while the server answers through Tailscale.
+    var tailscaleSheetOpen by rememberSaveable { mutableStateOf(false) }
     // The Task manager, kept as the server it was opened for, so it closes if another server takes over.
     var taskManagerFor by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(tab) { if (Tab.entries[tab] != Tab.Dashboard) taskManagerFor = null }
@@ -336,6 +339,7 @@ private fun MainShell(
             appearanceOpen = false
             customizeHomeOpen = false
             tailscaleOpen = false
+            tailscaleSheetOpen = false
             taskManagerFor = null
             serversOpen = false
             adding = false
@@ -431,6 +435,7 @@ private fun MainShell(
                                     openApp(app, url)
                                 },
                                 onOpenApps = { onTab(Tab.Apps.ordinal) },
+                                onOpenTailscale = { tailscaleSheetOpen = true },
                             )
                         }
                         Tab.Apps -> {
@@ -585,13 +590,14 @@ private fun MainShell(
             SecurityScreen(vm, onClose = { securityOpen = false }, Modifier.fillMaxSize())
         }
 
+        val tailscaleFactory = viewModelFactory {
+            initializer {
+                val server = session.baseUrl.toHttpUrl().host
+                TailscaleViewModel(server, TailscaleSource({ container.ssh.loadForReading(server) }, container.ssh), container.phoneTailscale)
+            }
+        }
         if (tailscaleOpen) {
-            val vm: TailscaleViewModel = viewModel(key = "tailscale$key", factory = viewModelFactory {
-                initializer {
-                    val server = session.baseUrl.toHttpUrl().host
-                    TailscaleViewModel(server, TailscaleSource({ container.ssh.loadForReading(server) }, container.ssh), container.phoneTailscale)
-                }
-            })
+            val vm: TailscaleViewModel = viewModel(key = "tailscale$key", factory = tailscaleFactory)
             // The server's side is read over SSH, and only while this page is open.
             WhileVisible { vm.poll() }
             TailscaleScreen(
@@ -599,6 +605,19 @@ private fun MainShell(
                 onClose = { tailscaleOpen = false },
                 onOpenTerminal = { tailscaleOpen = false; onTab(Tab.Terminal.ordinal) },
                 Modifier.fillMaxSize(),
+            )
+        }
+
+        if (tailscaleSheetOpen) {
+            // The same view model as the Tailscale page, which "All details" opens.
+            val vm: TailscaleViewModel = viewModel(key = "tailscale$key", factory = tailscaleFactory)
+            WhileVisible { vm.poll() }
+            TailscaleSheet(
+                vm,
+                onDismiss = { tailscaleSheetOpen = false },
+                onOpenDetails = { tailscaleSheetOpen = false; tailscaleOpen = true },
+                onSwitchServer = { tailscaleSheetOpen = false; serversOpen = true },
+                onOpenTerminal = { tailscaleSheetOpen = false; onTab(Tab.Terminal.ordinal) },
             )
         }
 

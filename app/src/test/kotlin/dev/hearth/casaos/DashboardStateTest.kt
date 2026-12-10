@@ -6,6 +6,8 @@ import dev.hearth.casaos.ui.dashboard.DRIVES_RETRY_MS
 import dev.hearth.casaos.ui.dashboard.DashboardState
 import dev.hearth.casaos.ui.dashboard.DrivesRead
 import dev.hearth.casaos.ui.dashboard.Heat
+import dev.hearth.casaos.ui.dashboard.OFFLINE_POLL_MS
+import dev.hearth.casaos.ui.dashboard.POLL_MS
 import dev.hearth.casaos.ui.dashboard.advance
 import dev.hearth.casaos.ui.dashboard.chartScale
 import dev.hearth.casaos.ui.dashboard.cpuName
@@ -14,6 +16,7 @@ import dev.hearth.casaos.ui.dashboard.formatCpuTotal
 import dev.hearth.casaos.ui.dashboard.greeting
 import dev.hearth.casaos.ui.dashboard.halfScaleLabel
 import dev.hearth.casaos.ui.dashboard.heat
+import dev.hearth.casaos.ui.dashboard.serverPollDelayMs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -119,5 +122,18 @@ class DashboardStateTest {
 
     @Test fun `a failed drives reading is tried again sooner`() {
         assertEquals(DRIVES_RETRY_MS - 10_000, DrivesRead(atMs = 1_000_000, failed = true).dueInMs(nowMs = 1_010_000))
+    }
+
+    @Test fun `the server is read at the usual pace while it answers, and after one failed try`() {
+        assertEquals(POLL_MS, serverPollDelayMs(0))
+        assertEquals(POLL_MS, serverPollDelayMs(1))
+    }
+
+    @Test fun `an offline server is tried less and less often, up to the longest wait`() {
+        assertEquals(5_000L, serverPollDelayMs(2))
+        assertEquals(10_000L, serverPollDelayMs(3))
+        assertEquals(OFFLINE_POLL_MS, serverPollDelayMs(4))
+        assertEquals(OFFLINE_POLL_MS, serverPollDelayMs(1_000))
+        assertEquals(OFFLINE_POLL_MS, serverPollDelayMs(Int.MAX_VALUE))
     }
 }

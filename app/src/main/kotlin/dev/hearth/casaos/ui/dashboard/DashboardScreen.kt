@@ -93,9 +93,11 @@ import dev.hearth.casaos.ui.components.formatRate
 import dev.hearth.casaos.ui.components.readableWidth
 import dev.hearth.casaos.ui.theme.hearth
 import java.util.Calendar
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -107,7 +109,21 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private const val POLL_MS = 2_500L
+internal const val POLL_MS = 2_500L
+
+/**
+ * The longest wait between tries while the server doesn't answer. Each try can take the whole connect timeout, so
+ * trying every [POLL_MS] kept the radio busy all the time on a tablet left on Home with the server off.
+ */
+internal const val OFFLINE_POLL_MS = 15_000L
+
+/**
+ * How long to wait before reading the server again after [failures] failed tries in a row. One failure keeps the
+ * usual pace, since a single dropped request is common; after that the wait doubles up to [OFFLINE_POLL_MS].
+ */
+internal fun serverPollDelayMs(failures: Int): Long =
+    if (failures <= 1) POLL_MS
+    else (POLL_MS shl minOf(failures - 1, 3)).coerceAtMost(OFFLINE_POLL_MS)
 
 /** How many processor readings are kept: five minutes' worth, which the Task manager shows in full. */
 internal const val CPU_HISTORY = 120
@@ -274,16 +290,24 @@ class DashboardViewModel(
         }
     }
 
+    /** Pulling Home down while the server isn't answering tries it again now, rather than after the longer wait. */
+    private val retryServer = Channel<Unit>(Channel.CONFLATED)
+
     private suspend fun pollServer() {
+        // Starts at 0 each time Home comes back to the screen, so returning to the app tries at the usual pace.
+        var failures = 0
         while (true) {
-            try {
+            failures = try {
                 val sample = client.utilization()
                 _state.update { it.advance(sample) }
+                0
             } catch (e: CasaException) {
                 // Keep the last good sample on screen and flag staleness instead of blanking the dashboard.
                 _state.update { it.copy(error = e.message) }
+                failures + 1
             }
-            delay(POLL_MS)
+            retryServer.tryReceive() // a pull that came in during this try was answered by it
+            withTimeoutOrNull(serverPollDelayMs(failures)) { retryServer.receive() }
         }
     }
 
@@ -310,9 +334,13 @@ class DashboardViewModel(
         drivesRead.value = DrivesRead(System.currentTimeMillis(), failed)
     }
 
-    /** Pulling Home down reads what Home otherwise reads only now and then: the drives, and the apps for App shortcuts. */
+    /**
+     * Pulling Home down reads what Home otherwise reads only now and then: the drives, and the apps for App shortcuts.
+     * While the server isn't answering, it's also tried again straight away.
+     */
     fun refresh() {
         if (_state.value.refreshing) return
+        if (_state.value.error != null) retryServer.trySend(Unit)
         val askedAt = System.currentTimeMillis()
         _state.update { it.copy(refreshing = true) }
         viewModelScope.launch {

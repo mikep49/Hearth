@@ -65,6 +65,15 @@ Hearth runs on Android 10 or later, phones and tablets.
 - **Open with…** and **Share** download a copy to the phone first. If that finishes while you're away from Hearth or on another tab, the app picker opens when you're back on Files (after unlocking, if Hearth locked meanwhile). Copies are deleted after 24 hours.
 - **Search** covers the whole server. CasaOS has no search API, so the first search walks the folders under `/DATA` in the background, and later searches filter that list as you type. Results from the open folder come first, then everywhere else. The walk stops at 100,000 items and shows the best 300 matches. Pull to refresh rescans.
 
+### Share to Hearth
+
+- Hearth is in other apps' **Share** menus (Gallery, Photos, Downloads, the Files app and so on). Share one or several photos, videos or files, pick a server and a folder, and tap **Upload here**. The share screen closes and the upload carries on in the background, with the same progress notification and **Cancel** button as uploads from Files.
+- It starts in the folder the last share to that server went to, or `/DATA`. The folder button beside the path makes a new folder there and opens it. With more than one server signed in, the servers are listed at the top.
+- Nothing on the server is replaced: a name already in the folder gets a number, as **Keep both** does in Files (`photo (1).jpg`).
+- Shared text with no file, such as a note or a link, is saved as a `.txt` file named after its subject, or after when it was shared.
+- Android lets Hearth read what was shared only while the share screen is open, so **Upload here** opens every file first. Most apps hand over the file itself. One that only hands over a stream of unknown length (and shared text) is copied to Hearth's cache first, and the copy is deleted as soon as it's open, so it takes no space once the upload is done.
+- Signed out, the share screen offers to open Hearth to sign in. With the app lock on, it asks for your fingerprint or PIN first. Hearth only takes `content:` links from other apps, never `file:` links or its own files.
+
 ### Android Files
 
 - Off until you turn on **Show in Android Files** in Settings, under **Android**. Then each server you're signed in to shows in the Files app's side menu as **Hearth**, with the server's address under it, and in the file pickers other apps open (for example to attach a file, or to choose a backup folder).
@@ -126,6 +135,12 @@ Hearth runs on Android 10 or later, phones and tablets.
 - Each widget can show any saved server or follow the app.
 - To open a widget's settings, tap the server name on it, long-press it and pick its settings (Android 12+), or go to Settings → Home screen widgets in Hearth.
 - It refreshes every 30 minutes, when you leave Hearth, and when you tap its refresh button. If the server can't be reached, it keeps the last reading and marks it offline.
+
+### Shortcuts and Quick Settings
+
+- Long-press Hearth's icon for **Terminal**, **Files** and **Task manager**, or drag one to the home screen. Each brings Hearth back as you left it and opens that page on the server that's open, closing anything open over the tabs. A shell open in the terminal keeps running. Signed out, they open the sign-in page.
+- The **Server status** tile for Quick Settings (add it from the pencil in Quick Settings) shows the open server's name, and **CPU 23%** while it's online or **Offline** when it can't be reached. It's lit while the server is online. It reads the server only while Quick Settings is open, every 5 seconds, and shares the readings the widget keeps. Tapping it opens Hearth on Home, after unlocking the phone if it's locked.
+- On Android 15 and later Android cuts off Hearth's network while it has been in the background a while, and Quick Settings doesn't count as using it. Then the tile reads the server through a short background job, which Android lets through.
 
 ### Themes
 
@@ -252,12 +267,16 @@ app/src/main/kotlin/dev/hearth/casaos/
            AppLogs, AppLock, Alerts (what each background check should notify about),
            Transfers (runs one download or upload at a time for the whole app),
            SavedUploads (keeps what other apps save through Android Files until it's uploaded),
-           Launcher (Hearth as the tablet's home screen, which HomeActivity is)
+           Launcher (Hearth as the tablet's home screen, which HomeActivity is),
+           SharedFiles (reads what other apps share with Hearth, and names the uploads)
   alerts/  the background check (WorkManager), its schedule and notifications
   files/   ServerDocumentsProvider: servers in Android's Files app (ServerDocuments holds its testable parts),
            PhotoThumbnails: draws thumbnails, and Coil's fetcher for them in Files and the gallery,
            SaveUploadWorker: has Android restart Hearth to finish uploading those saves (WorkManager),
            TransferService: keeps Hearth alive during a transfer and shows its notification
+  share/   ShareActivity: "Hearth" in other apps' share menus, uploading to a folder you pick
+  shortcuts/ LauncherShortcuts (Terminal, Files and Task manager on Hearth's icon),
+           ServerTileService (the Quick Settings tile) and its TileRefreshWorker
   widget/  the home screen widget (Glance), its settings screen and saved readings
   ui/      theme, components, and one package per screen (screen + ViewModel together)
 ```

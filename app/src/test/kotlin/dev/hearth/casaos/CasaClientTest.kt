@@ -210,6 +210,45 @@ class CasaClientTest {
         assertTrue(server.takeRequest().path!!.startsWith("/v1/folder?path=%2FDATA%2Fa%20b"))
     }
 
+    private fun folderPage(total: Int, vararg names: String) = json(
+        """{"success":200,"data":{"content":[${names.joinToString(",") { """{"name":"$it","path":"/DATA/$it"}""" }}],"total":$total}}""",
+    )
+
+    @Test fun `a folder bigger than one page is fetched page by page`() = runTest {
+        signedIn()
+        server.enqueue(folderPage(5, "e", "d"))
+        server.enqueue(folderPage(5, "d", "c")) // "d" moved down a page as a file was added before it
+        server.enqueue(folderPage(5, "b", "a"))
+
+        assertEquals(listOf("a", "b", "c", "d", "e"), client.folder("/DATA").entries.map { it.name })
+        (1..3).forEach { index ->
+            val url = server.takeRequest().requestUrl!!
+            assertEquals(index.toString(), url.queryParameter("index"))
+            assertEquals("2000", url.queryParameter("size"))
+        }
+        assertEquals(4, server.requestCount) // login plus three pages, no more
+    }
+
+    @Test fun `folder paging stops when a page brings nothing new`() = runTest {
+        signedIn()
+        // A server that ignores the page number and keeps sending the first one.
+        server.enqueue(folderPage(9, "a", "b"))
+        server.enqueue(folderPage(9, "a", "b"))
+        server.enqueue(folderPage(9, "a", "b"))
+
+        assertEquals(listOf("a", "b"), client.folder("/DATA").entries.map { it.name })
+        assertEquals(3, server.requestCount) // login plus two pages
+    }
+
+    @Test fun `folder paging stops on an empty page`() = runTest {
+        signedIn()
+        server.enqueue(folderPage(9, "a"))
+        server.enqueue(folderPage(9))
+
+        assertEquals(listOf("a"), client.folder("/DATA").entries.map { it.name })
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun `unreachable server maps to a network error`() = runTest {
         server.shutdown()
         assertThrows(CasaException.Network::class.java) { runTestBlocking { client.login("127.0.0.1:1", "a", "b") } }

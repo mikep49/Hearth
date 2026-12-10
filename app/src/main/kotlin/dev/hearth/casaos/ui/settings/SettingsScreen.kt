@@ -227,7 +227,6 @@ fun SettingsScreen(
                 subtitle = listOfNotNull(
                     username.takeIf { name != username && it.isNotBlank() },
                     serverLabel,
-                    version,
                 ).joinToString(" · "),
                 leading = {
                     Box(
@@ -339,13 +338,11 @@ fun SettingsScreen(
             }
         }
 
-        Text(
-            "Hearth ${BuildConfig.VERSION_NAME} · unofficial CasaOS client",
-            Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.outline,
-            textAlign = TextAlign.Center,
-        )
+        // What the signed-in server runs, e.g. "CasaOS 0.4.15" or "ReCasaOS v0.4.95"; left out if the server didn't say.
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            version?.let { FooterText("Server running $it") }
+            FooterText("Hearth ${BuildConfig.VERSION_NAME} · unofficial CasaOS client")
+        }
     }
 
     if (confirmSignOut) {
@@ -371,6 +368,17 @@ fun SettingsScreen(
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+private fun FooterText(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth(),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.outline,
+        textAlign = TextAlign.Center,
+    )
 }
 
 /** Signing out also removes logins that signing in again won't bring back, so it asks first. */

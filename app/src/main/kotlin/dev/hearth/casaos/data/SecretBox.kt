@@ -4,6 +4,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -27,7 +28,12 @@ class SecretBox(private val alias: String = "hearth_session_key") : Secrets {
         String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8)
     }.getOrNull()
 
-    private fun key(): SecretKey {
+    // Loading the Keystore is slow, and every token and SSH secret goes through here (several at startup), so the
+    // key is looked up once per process. It's only a handle: the key material stays in the Keystore.
+    // Shared between instances, so the session and SSH stores can't both create the key on first run.
+    private fun key(): SecretKey = keys[alias] ?: synchronized(keys) { keys.getOrPut(alias) { loadOrCreateKey() } }
+
+    private fun loadOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(alias, null) as? SecretKey)?.let { return it }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -45,5 +51,7 @@ class SecretBox(private val alias: String = "hearth_session_key") : Secrets {
         const val TRANSFORM = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
         const val TAG_BITS = 128
+
+        val keys = ConcurrentHashMap<String, SecretKey>()
     }
 }

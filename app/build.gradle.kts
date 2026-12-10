@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.baselineprofile)
 }
 
 android {
@@ -65,6 +66,14 @@ android {
     }
 }
 
+// The Baseline Profile (src/release/generated/baselineProfiles) is checked in. Builds only read it, so F-Droid
+// builds the same APK without a device; see baselineprofile/README.md for making a new one.
+baselineProfile {
+    automaticGenerationDuringBuild = false
+    // Also lays out the dex files so the classes needed at startup sit together.
+    dexLayoutOptimization = true
+}
+
 // Compile for Java 21 with whatever JDK runs Gradle (21 or newer), so the build never downloads one.
 kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21) }
@@ -96,6 +105,8 @@ dependencies {
     implementation(libs.glance.appwidget) // home screen widgets
     implementation(libs.glance.material3)
     implementation(libs.work.runtime) // newer than the one Glance brings, see libs.versions.toml
+    implementation(libs.androidx.profileinstaller)
+    baselineProfile(project(":baselineprofile"))
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

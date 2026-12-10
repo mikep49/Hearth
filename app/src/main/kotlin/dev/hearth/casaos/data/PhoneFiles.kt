@@ -2,7 +2,6 @@ package dev.hearth.casaos.data
 
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -23,14 +22,7 @@ class PhoneFiles(private val context: Context, private val client: CasaClient) {
 
     /** Name and size of a picked file, or null if the phone can't read it. */
     suspend fun describe(uri: Uri): PickedFile? = withContext(Dispatchers.IO) {
-        runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                if (!c.moveToFirst()) return@use null
-                val name = c.getString(0)?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: "file"
-                val size = if (c.isNull(1)) -1L else c.getLong(1)
-                PickedFile(uri, name.replace('/', '_'), size)
-            }
-        }.getOrNull()
+        describePhoneFile(context, uri)?.let { PickedFile(uri, it.name, it.size) }
     }
 
     /** Uploads [file] into the server folder [dir] as [name]. */

@@ -31,12 +31,14 @@ Sign in with your server's address (for example `192.168.1.20` or `casaos.local`
 | **Apps** | Start, stop, restart and update apps, change their settings or version, and read their logs live |
 | **App Store** | Browse and install apps from your server's stores |
 | **Files** | Browse, preview, upload, download, share and search everything on the server, as a list, as thumbnails or as a photo gallery. Optionally, your servers in Android's Files app too |
+| **Share to Hearth** | Share photos, videos, files or text from any app to a server folder you pick |
 | **Terminal** | An SSH shell with password or key sign-in, copy and paste, extra keys and a one-tap server update |
 | **Servers** | Save several servers and switch between them |
 | **Tailscale** | See whether you reach the server through Tailscale, with the server's Tailscale address and the other devices on your tailnet |
 | **Alerts** | Optional notifications when a server goes offline, storage is nearly full, an app stops or an update is out |
 | **Lock** | Optional fingerprint, face or PIN lock, for all of Hearth or just the terminal and apps |
 | **Widget** | Your server's stats on the home screen |
+| **Shortcuts** | Terminal, Files and the Task manager from a long press on Hearth's icon, and a Quick Settings tile with your server's status and CPU load |
 | **Themes** | System, light or dark, pure black, six accent colors, and an Android or One UI style |
 | **Tablets** | A side rail and wider layouts on big screens, and optionally Hearth as the home screen of a tablet kept just for your server |
 

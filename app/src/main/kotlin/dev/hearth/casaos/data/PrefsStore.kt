@@ -201,8 +201,18 @@ class PrefsStore(context: Context) {
         get() = prefs.getFloat(KEY_TERMINAL_FONT, DEFAULT_TERMINAL_FONT_SP)
         set(value) = prefs.edit().putFloat(KEY_TERMINAL_FONT, value).apply()
 
+    /** The folder on [server] that files shared with Hearth last went to, where the next share starts. */
+    fun shareFolder(server: String): String? = prefs.getString("$KEY_SHARE_FOLDER/$server", null)
+
+    /** Null forgets it, as when the server is removed. */
+    fun setShareFolder(server: String, path: String?) {
+        val key = "$KEY_SHARE_FOLDER/$server"
+        if (path == null) prefs.edit().remove(key).apply() else prefs.edit().putString(key, path).apply()
+    }
+
     companion object {
         private const val KEY_NICKNAME = "nickname"
+        private const val KEY_SHARE_FOLDER = "share_folder"
         const val DEFAULT_TERMINAL_FONT_SP = 12f
         private const val KEY_TERMINAL_FONT = "terminal_font_sp"
         private const val KEY_HOME_WIDGETS = "home_widgets"

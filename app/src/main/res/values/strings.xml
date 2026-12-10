@@ -3,4 +3,6 @@
     <string name="widget_stats_label">Server stats</string>
     <string name="widget_stats_description">Status, CPU, memory and storage of your CasaOS server. You pick what it shows</string>
     <string name="widget_refresh">Refresh</string>
+    <string name="share_label">Hearth</string>
+    <string name="tile_label">Server status</string>
 </resources>

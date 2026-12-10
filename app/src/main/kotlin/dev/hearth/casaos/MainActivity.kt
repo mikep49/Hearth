@@ -92,6 +92,7 @@ import dev.hearth.casaos.data.ServerProfile
 import dev.hearth.casaos.data.Session
 import dev.hearth.casaos.data.lookUpServerRoute
 import dev.hearth.casaos.data.serverRoute
+import dev.hearth.casaos.shortcuts.LauncherShortcuts
 import dev.hearth.casaos.ui.apps.AppLogsScreen
 import dev.hearth.casaos.ui.apps.AppLogsViewModel
 import dev.hearth.casaos.ui.apps.AppSettingsScreen
@@ -131,6 +132,8 @@ import dev.hearth.casaos.ui.web.WebAppScreen
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // A FragmentActivity because the system unlock prompt needs one. Open for HomeActivity, the same app as the home screen.
@@ -146,7 +149,10 @@ open class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         val container = (application as HearthApp).container
         // Not again after rotating: the intent is the same, but it was already shown.
-        if (savedInstanceState == null) openFrom(intent)
+        if (savedInstanceState == null) {
+            openFrom(intent)
+            LauncherShortcuts.publish(this)
+        }
         val homeScreen = this is HomeActivity
         setContent {
             val theme by container.theme.settings.collectAsStateWithLifecycle()
@@ -183,11 +189,18 @@ open class MainActivity : FragmentActivity() {
         openFrom(intent)
     }
 
-    /** A tapped alert opens its server, on Home or Apps. */
+    /** A launcher shortcut or the Quick Settings tile opens its page; a tapped alert opens its server, on Home or Apps. */
     private fun openFrom(intent: Intent?) {
+        val requests = (application as HearthApp).container.openRequest
+        val page = LauncherShortcuts.pageOf(intent)
+        if (page != null) {
+            LauncherShortcuts.reportUsed(this, page)
+            requests.value = OpenRequest(server = null, page)
+            return
+        }
         val server = intent?.getStringExtra(AlertNotifications.EXTRA_SERVER) ?: return
         val apps = intent.getStringExtra(AlertNotifications.EXTRA_TAB) == AlertNotifications.TAB_APPS
-        (application as HearthApp).container.openRequest.value = OpenRequest(server, apps)
+        requests.value = OpenRequest(server, if (apps) OpenPage.Apps else OpenPage.Home)
     }
 
     override fun onStop() {
@@ -209,13 +222,19 @@ private fun Root(container: AppContainer, homeScreen: Boolean, homePressed: Flow
     var tab by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(session == null) { if (session == null) tab = 0 }
     val open by container.openRequest.collectAsStateWithLifecycle()
+    // What the request asks of the server's own screens (closing pages over the tabs, opening the Task
+    // manager), held until that server's screens are up.
+    var shown by remember { mutableStateOf<OpenRequest?>(null) }
     LaunchedEffect(open) {
         val request = open ?: return@LaunchedEffect
         container.openRequest.value = null
+        // A shortcut is for the server that's open. Signed out, the sign-in page stays.
+        val server = request.server ?: container.session.session.value?.id ?: return@LaunchedEffect
         // A server that was signed out since stays on whatever is showing.
-        if (container.session.profile(request.server)?.signedIn != true) return@LaunchedEffect
-        container.session.switchTo(request.server)
-        tab = if (request.apps) Tab.Apps.ordinal else Tab.Dashboard.ordinal
+        if (container.session.profile(server)?.signedIn != true) return@LaunchedEffect
+        container.session.switchTo(server)
+        tab = request.page.tab.ordinal
+        shown = request.copy(server = server)
     }
     Crossfade(session, label = "root") { s ->
         if (s == null) {
@@ -232,13 +251,22 @@ private fun Root(container: AppContainer, homeScreen: Boolean, homePressed: Flow
                 onAndroidSettings = if (homeScreen) ({ container.launcher.openAndroidSettings(context) }) else null,
             )
         } else {
-            MainShell(container, s, profiles, tab, homePressed) { tab = it }
+            MainShell(container, s, profiles, tab, homePressed, shown, onShown = { shown = null }) { tab = it }
         }
     }
 }
 
 /** The width from which the tabs move from the bottom bar to a side rail: Material's medium window size. */
 private val RailWidth = 600.dp
+
+/** The tab [OpenPage] is on. */
+private val OpenPage.tab: Tab
+    get() = when (this) {
+        OpenPage.Home, OpenPage.TaskManager -> Tab.Dashboard
+        OpenPage.Apps -> Tab.Apps
+        OpenPage.Files -> Tab.Files
+        OpenPage.Terminal -> Tab.Terminal
+    }
 
 /** Each tab's icon is outlined, and filled in while the tab is open. */
 private enum class Tab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
@@ -257,6 +285,9 @@ private fun MainShell(
     profiles: List<ServerProfile>,
     tab: Int,
     homePressed: Flow<Unit>,
+    /** A page asked for from outside, such as by a launcher shortcut, on this or another server. */
+    request: OpenRequest?,
+    onShown: () -> Unit,
     onTab: (Int) -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
@@ -325,26 +356,38 @@ private fun MainShell(
     // The Task manager, kept as the server it was opened for, so it closes if another server takes over.
     var taskManagerFor by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(tab) { if (Tab.entries[tab] != Tab.Dashboard) taskManagerFor = null }
-    // Home on the home screen closes whatever is open, an app inside Hearth too, and shows the Home tab.
+    /** Closes whatever is open over the tabs, an app inside Hearth too. */
+    fun closePages() {
+        webUrl = null; webApp = null; webIcon = null
+        settingsAppId = null; settingsAppName = null
+        versionAppId = null; versionAppName = null
+        logsAppId = null; logsAppName = null
+        storeOpen = false
+        loginsOpen = false
+        securityOpen = false
+        notificationsOpen = false
+        appearanceOpen = false
+        customizeHomeOpen = false
+        tailscaleOpen = false
+        tailscaleSheetOpen = false
+        taskManagerFor = null
+        serversOpen = false
+        adding = false
+    }
+    // Home on the home screen closes whatever is open and shows the Home tab.
     LaunchedEffect(homePressed) {
         homePressed.collect {
-            webUrl = null; webApp = null; webIcon = null
-            settingsAppId = null; settingsAppName = null
-            versionAppId = null; versionAppName = null
-            logsAppId = null; logsAppName = null
-            storeOpen = false
-            loginsOpen = false
-            securityOpen = false
-            notificationsOpen = false
-            appearanceOpen = false
-            customizeHomeOpen = false
-            tailscaleOpen = false
-            tailscaleSheetOpen = false
-            taskManagerFor = null
-            serversOpen = false
-            adding = false
+            closePages()
             onTab(Tab.Dashboard.ordinal)
         }
+    }
+    // A shortcut, the Quick Settings tile or an alert: Root has switched server and tab already. While switching
+    // servers, the previous server's screens are still fading out, and leave the request to the new one's.
+    LaunchedEffect(request) {
+        if (request == null || request.server != session.id) return@LaunchedEffect
+        closePages()
+        if (request.page == OpenPage.TaskManager) taskManagerFor = session.id
+        onShown()
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -466,6 +509,7 @@ private fun MainShell(
                                     FilesViewModel(
                                         client, container.downloader(client), container.phoneFiles(client), container.prefs,
                                         container.transfers, inFront = container::inFront, thumbnailDownload = container.thumbnailDownload,
+                                        folderChanges = container.folderChanges.filter { it.server == session.id }.map { it.dir },
                                     )
                                 }
                             })

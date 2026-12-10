@@ -28,6 +28,7 @@ import dev.hearth.casaos.data.PrefsStore
 import dev.hearth.casaos.data.SavedUploads
 import dev.hearth.casaos.data.ServerProfile
 import dev.hearth.casaos.data.SessionStore
+import dev.hearth.casaos.data.SharedFiles
 import dev.hearth.casaos.data.SshProfileStore
 import dev.hearth.casaos.data.ThumbnailDownload
 import dev.hearth.casaos.data.WebLogins
@@ -49,6 +50,7 @@ import dev.hearth.casaos.widget.WidgetTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -115,8 +117,14 @@ class AppContainer(private val app: Application) {
     /** Logins web apps keep in the in-app browser. */
     val webLogins = WebLogins(app)
 
-    /** A server and tab to show, from a tapped alert. The app clears it once it's shown. */
+    /** A server and page to show, from a tapped alert, a launcher shortcut or the Quick Settings tile. The app clears it once it's shown. */
     val openRequest = MutableStateFlow<OpenRequest?>(null)
+
+    /** A server folder that got new files from outside the Files tab, such as a share, so Files can show them. */
+    val folderChanges = MutableSharedFlow<FolderChange>(extraBufferCapacity = 8)
+
+    /** Reads what other apps share with Hearth. */
+    val sharedFiles = SharedFiles(app)
 
     /** The saved server a placed widget shows, if it shows one. */
     fun widgetServer(widgetId: Int): String? =
@@ -169,6 +177,7 @@ class AppContainer(private val app: Application) {
                 prev.filter { was -> now.none { it.id == was.id } }.forEach {
                     prefs.setOwnHomeLayout(it.id, false)
                     prefs.setAppShortcuts(it.id, null)
+                    prefs.setShareFolder(it.id, null)
                 }
                 fun List<ServerProfile>.signedIn(id: String) = any { it.id == id && it.signedIn }
                 val ended = prev.filter { it.signedIn && !now.signedIn(it.id) }
@@ -196,6 +205,8 @@ class AppContainer(private val app: Application) {
         scope.launch(Dispatchers.IO) { PhoneFiles.pruneCache(app) }
         // Photos left behind when Android ended Hearth partway through drawing their thumbnails.
         scope.launch(Dispatchers.IO) { pruneThumbnailPhotos(app) }
+        // Copies of shared files left behind when Android ended Hearth partway through making one.
+        scope.launch(Dispatchers.IO) { SharedFiles.clearScratch(app) }
         // With logins not remembered, an app that was open when Android ended Hearth is signed out now.
         scope.launch { webLogins.clearLeftovers() }
         // The background check runs only while alerts are on.
@@ -252,8 +263,14 @@ class AppContainer(private val app: Application) {
     }
 }
 
-/** Where a tapped alert takes you: [server]'s Home or Apps. */
-data class OpenRequest(val server: String, val apps: Boolean)
+/** Where a tapped alert, launcher shortcut or Quick Settings tile takes you: [server] (null for the one open) and [page] there. */
+data class OpenRequest(val server: String?, val page: OpenPage)
+
+/** What an [OpenRequest] shows. Anything open over the tabs is closed first, so it's in sight. */
+enum class OpenPage { Home, Apps, Files, Terminal, TaskManager }
+
+/** [dir] on saved server [server] has new files in it. */
+data class FolderChange(val server: String, val dir: String)
 
 class HearthApp : Application(), SingletonImageLoader.Factory {
     lateinit var container: AppContainer

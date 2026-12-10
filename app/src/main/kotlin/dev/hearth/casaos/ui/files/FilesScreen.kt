@@ -181,12 +181,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -244,6 +246,8 @@ class FilesViewModel(
     private val inFront: () -> Boolean,
     /** How much of a photo its thumbnail may download right now: less on mobile data, as chosen in Settings. */
     val thumbnailDownload: StateFlow<ThumbnailDownload>,
+    /** Folders on this server that got new files from outside this screen, such as from a share. */
+    folderChanges: Flow<String> = emptyFlow(),
 ) : ViewModel() {
     private val _state = MutableStateFlow(FilesState())
     val state: StateFlow<FilesState> = _state.asStateFlow()
@@ -280,6 +284,12 @@ class FilesViewModel(
     init {
         open(ROOT)
         viewModelScope.launch { transfers.current.collect { t -> _state.update { it.copy(transfer = t) } } }
+        viewModelScope.launch {
+            folderChanges.collect { dir ->
+                filesChanged()
+                reloadIfShowing(dir)
+            }
+        }
     }
 
     fun sortBy(by: SortBy) = prefs.setFileSort(sort.value.pick(by))
@@ -1410,7 +1420,7 @@ internal fun Thumbnail(
 
 /** Asks for a file or folder name, refusing ones that can't be used or are already taken. */
 @Composable
-private fun NameDialog(
+internal fun NameDialog(
     title: String,
     initial: String,
     confirm: String,

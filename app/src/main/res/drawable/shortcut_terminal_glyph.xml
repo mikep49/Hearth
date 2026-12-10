@@ -1,0 +1,20 @@
+<!-- A terminal window with a prompt, drawn in the middle 48dp of an adaptive icon so launchers can crop it to any shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="2"
+        android:scaleY="2"
+        android:translateX="30"
+        android:translateY="30">
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="@color/ic_ember"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M5,4H19A2,2 0,0 1,21 6V18A2,2 0,0 1,19 20H5A2,2 0,0 1,3 18V6A2,2 0,0 1,5 4Z M7,9.5L10,12L7,14.5 M12,15H17" />
+    </group>
+</vector>

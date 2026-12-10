@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +36,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -101,6 +104,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private const val POLL_MS = 2_500L
 
@@ -111,8 +116,13 @@ internal const val CPU_HISTORY = 120
 internal const val HOME_HISTORY = 48
 private const val APPS_POLL_MS = 3_000L
 private const val APPS_LIST_MS = 60_000L
-/** Each reading runs smartctl on every drive, and health and free space change slowly. */
-private const val DRIVES_POLL_MS = 60_000L
+/**
+ * Each reading makes CasaOS run smartctl on every drive, which wakes a sleeping hard drive. Read every minute,
+ * as they once were, they never spun down while a wall tablet kept Home on screen. Health and free space change slowly.
+ */
+internal const val DRIVES_POLL_MS = 30 * 60_000L
+/** After a reading fails, which gave nothing to show, the next try comes sooner. */
+internal const val DRIVES_RETRY_MS = 60_000L
 /** Apps start and stop now and then, and the App shortcuts widget only greys out the stopped ones. */
 private const val SHORTCUTS_POLL_MS = 10_000L
 
@@ -131,7 +141,16 @@ data class DashboardState(
     val installed: List<InstalledApp>? = null,
     /** Apps started from the App shortcuts widget that haven't finished starting. */
     val starting: Set<String> = emptySet(),
+    /** Home was pulled down and the drives are being read again. */
+    val refreshing: Boolean = false,
 )
+
+/** The last time the drives were read, or tried: [atMs] is 0 before the first. */
+internal data class DrivesRead(val atMs: Long = 0, val failed: Boolean = false)
+
+/** How long until the drives are next read: straight away the first time, sooner after a failed try. */
+internal fun DrivesRead.dueInMs(nowMs: Long): Long =
+    if (atMs == 0L) 0 else (atMs + (if (failed) DRIVES_RETRY_MS else DRIVES_POLL_MS) - nowMs).coerceAtLeast(0)
 
 /** The Task manager's list of apps, which comes over SSH and so can be unavailable while the server totals still work. */
 sealed interface AppsUsageState {
@@ -199,6 +218,13 @@ class DashboardViewModel(
     /** What went wrong starting an app, for a message at the bottom of the screen. */
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    /**
+     * Kept across visits to Home, so switching tabs doesn't read the drives again. Home reads them when the
+     * last reading is due, which on the first visit is straight away.
+     */
+    private val drivesRead = MutableStateFlow(DrivesRead())
+    private val drivesLock = Mutex()
+
     /** Installed apps, for names and icons. Refreshed now and then, and when an unknown app shows up. */
     private var installed: List<InstalledApp>? = null
     private var installedAtMs = 0L
@@ -262,14 +288,42 @@ class DashboardViewModel(
     }
 
     private suspend fun pollDrives() {
-        while (true) {
+        // Starts over with each reading, including one from pulling Home down, so the next comes a full wait later.
+        drivesRead.collectLatest { last ->
+            delay(last.dueInMs(System.currentTimeMillis()))
+            readDrives(System.currentTimeMillis())
+        }
+    }
+
+    /** Reads the drives, unless a reading that finished after [askedAtMs] already did. */
+    private suspend fun readDrives(askedAtMs: Long) = drivesLock.withLock {
+        val last = drivesRead.value
+        if (!last.failed && last.atMs >= askedAtMs) return@withLock
+        val failed = try {
+            val drives = client.drives()
+            _state.update { it.copy(drives = drives) }
+            false
+        } catch (e: CasaException) {
+            // Keep the last list; the server banner already reports a connection problem.
+            true
+        }
+        drivesRead.value = DrivesRead(System.currentTimeMillis(), failed)
+    }
+
+    /** Pulling Home down reads what Home otherwise reads only now and then: the drives, and the apps for App shortcuts. */
+    fun refresh() {
+        if (_state.value.refreshing) return
+        val askedAt = System.currentTimeMillis()
+        _state.update { it.copy(refreshing = true) }
+        viewModelScope.launch {
             try {
-                val drives = client.drives()
-                _state.update { it.copy(drives = drives) }
-            } catch (e: CasaException) {
-                // Keep the last list; the server banner already reports a connection problem.
+                coroutineScope {
+                    launch { readDrives(askedAt) }
+                    if (shortcutsShown.value) launch { readApps() }
+                }
+            } finally {
+                _state.update { it.copy(refreshing = false) }
             }
-            delay(DRIVES_POLL_MS)
         }
     }
 
@@ -356,14 +410,17 @@ fun DashboardScreen(
         },
         onMoreShortcuts = onOpenApps,
         onOpenTailscale = onOpenTailscale,
+        onRefresh = viewModel::refresh,
     )
 }
 
 /**
  * Home for the readings in [state]. [shortcuts] are the apps the App shortcuts widget shows, null until
  * they're read; [onShortcut] is a tap on one, and [onMoreShortcuts] a tap on the button for those that don't fit.
- * [onOpenTailscale] is a tap on the connection bar while the server answers through Tailscale.
+ * [onOpenTailscale] is a tap on the connection bar while the server answers through Tailscale. Pulling the page
+ * down calls [onRefresh].
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeContent(
     state: DashboardState,
@@ -378,75 +435,78 @@ internal fun HomeContent(
     onShortcut: (InstalledApp) -> Unit = {},
     onMoreShortcuts: () -> Unit = {},
     onOpenTailscale: (() -> Unit)? = null,
+    onRefresh: () -> Unit = {},
 ) {
     val stats = state.stats
     // Read again with each reading, so a Hearth left open all day, as a tablet's home screen is, keeps up with the clock.
     val hello = greeting(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
 
-    // Wide screens put cards side by side rather than all in one column.
-    BoxWithConstraints {
-        val twoColumns = maxWidth >= TwoColumnWidth
-        Column(
-            Modifier.verticalScroll(rememberScrollState())
-                .readableWidth(if (twoColumns) TwoColumnMaxWidth else ReadableWidth)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            ScreenHeader(if (username.isBlank()) hello else "$hello, $username")
+    PullToRefreshBox(state.refreshing, onRefresh, Modifier.fillMaxSize()) {
+        // Wide screens put cards side by side rather than all in one column.
+        BoxWithConstraints {
+            val twoColumns = maxWidth >= TwoColumnWidth
+            Column(
+                Modifier.verticalScroll(rememberScrollState())
+                    .readableWidth(if (twoColumns) TwoColumnMaxWidth else ReadableWidth)
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                ScreenHeader(if (username.isBlank()) hello else "$hello, $username")
 
-            val link = when {
-                state.error != null -> Link.Offline
-                stats == null -> Link.Connecting
-                else -> Link.Connected
-            }
-            // Connected through Tailscale, the bar shows how; the sheet it opens can still switch servers.
-            val tailscale = onOpenTailscale.takeIf { route == ServerRoute.Tailscale && link == Link.Connected }
-            if (tailscale != null) ConnectionBar(serverLabel, route, link, tailscale, "Show Tailscale details")
-            else ConnectionBar(serverLabel, route, link, onOpenServers, "Switch server")
-
-            ServerUnreachable(state)
-
-            if (stats == null) {
-                if (state.error == null) {
-                    Column(Modifier.fillMaxWidth().padding(top = 80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                    }
-                } else {
-                    EmptyState("No data yet", "We'll keep trying while this screen is open.", icon = Icons.Rounded.CloudOff)
+                val link = when {
+                    state.error != null -> Link.Offline
+                    stats == null -> Link.Connecting
+                    else -> Link.Connected
                 }
-                return@Column
-            }
+                // Connected through Tailscale, the bar shows how; the sheet it opens can still switch servers.
+                val tailscale = onOpenTailscale.takeIf { route == ServerRoute.Tailscale && link == Link.Connected }
+                if (tailscale != null) ConnectionBar(serverLabel, route, link, tailscale, "Show Tailscale details")
+                else ConnectionBar(serverLabel, route, link, onOpenServers, "Switch server")
 
-            val drives = state.drives.orEmpty()
-            // A widget this server has no reading for is left out, and the ones around it close up.
-            val shown = layout.only { it.hasReading(stats, drives, shortcuts) }
-            if (shown.widgets.isEmpty()) {
-                NothingOnHome(nothingChosen = layout.widgets.isEmpty(), onCustomize)
-                return@Column
-            }
-            val widget: @Composable (HomeWidget, HomeSize, Modifier) -> Unit = { widget, size, modifier ->
-                if (widget == HomeWidget.AppShortcuts) AppShortcutsWidget(size, shortcuts, state.starting, onShortcut, onMoreShortcuts, modifier)
-                else HomeWidgetView(widget, size, state, stats, drives, onOpenTaskManager, modifier)
-            }
-            homeSections(shown).forEach { section ->
-                when {
-                    section.tiles -> TileRows(section.widgets, widget)
-                    // Side by side: the first half of the cards down the left, the rest down the right.
-                    twoColumns && section.widgets.size > 1 -> Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        val left = (section.widgets.size + 1) / 2
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            section.widgets.take(left).forEach { widget(it, shown.sizeOf(it), Modifier.fillMaxWidth()) }
+                ServerUnreachable(state)
+
+                if (stats == null) {
+                    if (state.error == null) {
+                        Column(Modifier.fillMaxWidth().padding(top = 80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
                         }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            section.widgets.drop(left).forEach { widget(it, shown.sizeOf(it), Modifier.fillMaxWidth()) }
-                        }
+                    } else {
+                        EmptyState("No data yet", "We'll keep trying while this screen is open.", icon = Icons.Rounded.CloudOff)
                     }
-                    else -> section.widgets.forEach { widget(it, shown.sizeOf(it), Modifier.fillMaxWidth()) }
+                    return@Column
                 }
-            }
-            TextButton(onClick = onCustomize, Modifier.align(Alignment.CenterHorizontally)) {
-                Icon(Icons.Rounded.DashboardCustomize, null, Modifier.size(18.dp))
-                Text("Customize Home", Modifier.padding(start = 8.dp))
+
+                val drives = state.drives.orEmpty()
+                // A widget this server has no reading for is left out, and the ones around it close up.
+                val shown = layout.only { it.hasReading(stats, drives, shortcuts) }
+                if (shown.widgets.isEmpty()) {
+                    NothingOnHome(nothingChosen = layout.widgets.isEmpty(), onCustomize)
+                    return@Column
+                }
+                val widget: @Composable (HomeWidget, HomeSize, Modifier) -> Unit = { widget, size, modifier ->
+                    if (widget == HomeWidget.AppShortcuts) AppShortcutsWidget(size, shortcuts, state.starting, onShortcut, onMoreShortcuts, modifier)
+                    else HomeWidgetView(widget, size, state, stats, drives, onOpenTaskManager, modifier)
+                }
+                homeSections(shown).forEach { section ->
+                    when {
+                        section.tiles -> TileRows(section.widgets, widget)
+                        // Side by side: the first half of the cards down the left, the rest down the right.
+                        twoColumns && section.widgets.size > 1 -> Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            val left = (section.widgets.size + 1) / 2
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                section.widgets.take(left).forEach { widget(it, shown.sizeOf(it), Modifier.fillMaxWidth()) }
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                section.widgets.drop(left).forEach { widget(it, shown.sizeOf(it), Modifier.fillMaxWidth()) }
+                            }
+                        }
+                        else -> section.widgets.forEach { widget(it, shown.sizeOf(it), Modifier.fillMaxWidth()) }
+                    }
+                }
+                TextButton(onClick = onCustomize, Modifier.align(Alignment.CenterHorizontally)) {
+                    Icon(Icons.Rounded.DashboardCustomize, null, Modifier.size(18.dp))
+                    Text("Customize Home", Modifier.padding(start = 8.dp))
+                }
             }
         }
     }

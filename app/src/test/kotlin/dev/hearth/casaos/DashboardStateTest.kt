@@ -1,17 +1,22 @@
 package dev.hearth.casaos
 
 import dev.hearth.casaos.data.SystemStats
+import dev.hearth.casaos.ui.dashboard.DRIVES_POLL_MS
+import dev.hearth.casaos.ui.dashboard.DRIVES_RETRY_MS
 import dev.hearth.casaos.ui.dashboard.DashboardState
+import dev.hearth.casaos.ui.dashboard.DrivesRead
 import dev.hearth.casaos.ui.dashboard.Heat
 import dev.hearth.casaos.ui.dashboard.advance
 import dev.hearth.casaos.ui.dashboard.chartScale
 import dev.hearth.casaos.ui.dashboard.cpuName
+import dev.hearth.casaos.ui.dashboard.dueInMs
 import dev.hearth.casaos.ui.dashboard.formatCpuTotal
 import dev.hearth.casaos.ui.dashboard.greeting
 import dev.hearth.casaos.ui.dashboard.halfScaleLabel
 import dev.hearth.casaos.ui.dashboard.heat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DashboardStateTest {
@@ -99,5 +104,20 @@ class DashboardStateTest {
         assertEquals("10%", formatCpuTotal(9.96))
         assertEquals("13%", formatCpuTotal(12.5))
         assertEquals("100%", formatCpuTotal(100.0))
+    }
+
+    @Test fun `drives are read as soon as Home first opens`() {
+        assertEquals(0L, DrivesRead().dueInMs(nowMs = 1_000_000))
+    }
+
+    @Test fun `drives are read again only after the long wait, so idle disks can sleep`() {
+        val last = DrivesRead(atMs = 1_000_000)
+        assertEquals(DRIVES_POLL_MS - 60_000, last.dueInMs(nowMs = 1_060_000))
+        assertEquals(0L, last.dueInMs(nowMs = 1_000_000 + DRIVES_POLL_MS + 5))
+        assertTrue(DRIVES_POLL_MS >= 15 * 60_000L)
+    }
+
+    @Test fun `a failed drives reading is tried again sooner`() {
+        assertEquals(DRIVES_RETRY_MS - 10_000, DrivesRead(atMs = 1_000_000, failed = true).dueInMs(nowMs = 1_010_000))
     }
 }

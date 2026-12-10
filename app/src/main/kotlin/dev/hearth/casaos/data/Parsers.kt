@@ -215,22 +215,35 @@ fun validationMessage(data: JsonElement?): String? {
     return null
 }
 
-fun parseFolder(path: String, data: JsonElement?): FolderListing {
-    val content = data.obj()?.get("content").arr().orEmpty()
+/** One page of a folder listing, in the server's order. */
+class FolderPage(
+    val entries: List<FileEntry>,
+    /** How many items the page held, counting any skipped for having no name. */
+    val received: Int,
+    /** How many items the whole folder holds, if the server says. */
+    val total: Int?,
+)
+
+fun parseFolderPage(path: String, data: JsonElement?): FolderPage {
+    val o = data.obj()
+    val content = o?.get("content").arr().orEmpty()
     val entries = content.mapNotNull { el ->
-        val o = el.obj() ?: return@mapNotNull null
-        val name = o["name"].str() ?: return@mapNotNull null
+        val e = el.obj() ?: return@mapNotNull null
+        val name = e["name"].str() ?: return@mapNotNull null
         FileEntry(
             name = name,
-            path = o["path"].str() ?: (path.trimEnd('/') + "/" + name),
-            isDir = (o["is_dir"] as? JsonPrimitive)?.booleanOrNull ?: false,
-            size = o["size"].lng() ?: 0L,
-            modified = (o["modified"].str() ?: o["date"].str())?.takeIf { it.isNotBlank() },
+            path = e["path"].str() ?: (path.trimEnd('/') + "/" + name),
+            isDir = (e["is_dir"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            size = e["size"].lng() ?: 0L,
+            modified = (e["modified"].str() ?: e["date"].str())?.takeIf { it.isNotBlank() },
         )
     }
-    // Folders first, then case-insensitive name order, like other file managers.
-    return FolderListing(path, entries.sortedWith(compareByDescending<FileEntry> { it.isDir }.thenBy { it.name.lowercase() }))
+    return FolderPage(entries, content.size, o?.get("total").lng()?.toInt())
 }
+
+/** Folders first, then case-insensitive name order, like other file managers. */
+fun sortFolder(entries: Collection<FileEntry>): List<FileEntry> =
+    entries.sortedWith(compareByDescending<FileEntry> { it.isDir }.thenBy { it.name.lowercase() })
 
 /**
  * Turns whatever the user typed into a base URL like `http://192.168.1.10:8080`, or null if unusable.

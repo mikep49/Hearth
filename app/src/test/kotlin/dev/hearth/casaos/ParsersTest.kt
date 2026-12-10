@@ -8,7 +8,8 @@ import dev.hearth.casaos.data.appState
 import dev.hearth.casaos.data.normalizeBaseUrl
 import dev.hearth.casaos.data.parseApps
 import dev.hearth.casaos.data.parseDrives
-import dev.hearth.casaos.data.parseFolder
+import dev.hearth.casaos.data.parseFolderPage
+import dev.hearth.casaos.data.sortFolder
 import dev.hearth.casaos.data.parseUtilization
 import dev.hearth.casaos.data.webUrl
 import kotlinx.serialization.json.Json
@@ -191,7 +192,7 @@ class ParsersTest {
     }
 
     @Test fun `folder listing puts directories first then sorts by name`() {
-        val listing = parseFolder(
+        val page = parseFolderPage(
             "/DATA",
             json(
                 """{"content":[
@@ -203,7 +204,10 @@ class ParsersTest {
                 ],"total":5}""",
             ),
         )
-        assertEquals(listOf("alpha", "Zeta", "a.txt", "b.txt"), listing.entries.map { it.name })
-        assertEquals("/DATA/a.txt", listing.entries[2].path) // synthesized when the server omits it
+        val entries = sortFolder(page.entries)
+        assertEquals(listOf("alpha", "Zeta", "a.txt", "b.txt"), entries.map { it.name })
+        assertEquals("/DATA/a.txt", entries[2].path) // synthesized when the server omits it
+        assertEquals("the nameless item still counts as received", 5, page.received)
+        assertEquals(5, page.total)
     }
 }

@@ -44,6 +44,9 @@ class CasaClient(
          * of one login at once could leave each with a token the other just replaced.
          */
         val REFRESH_LOCK = Any()
+
+        /** How many items to ask for per page of a folder listing. */
+        const val FOLDER_PAGE = 2000
     }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -243,14 +246,32 @@ class CasaClient(
         execute(http, request("v2", "app_management", "compose", id).patch(ByteArray(0).toRequestBody(null)).build())
     }
 
+    /**
+     * Everything in a folder. CasaOS hands a listing out in pages and says how many items the folder holds,
+     * so this asks for the next page until that many have come.
+     */
     suspend fun folder(path: String): FolderListing {
-        val url = urlOf("v1", "folder") {
-            addQueryParameter("path", path)
-            addQueryParameter("index", "1")
-            addQueryParameter("size", "2000")
+        val entries = LinkedHashMap<String, FileEntry>()
+        var received = 0
+        var index = 1
+        while (true) {
+            val url = urlOf("v1", "folder") {
+                addQueryParameter("path", path)
+                addQueryParameter("index", index.toString())
+                addQueryParameter("size", FOLDER_PAGE.toString())
+            }
+            val data = get(url)
+            val page = parsing { parseFolderPage(path, data) }
+            received += page.received
+            val before = entries.size
+            // By path, so an item that moves to the next page as files come and go isn't listed twice.
+            page.entries.forEach { entries.putIfAbsent(it.path, it) }
+            val total = page.total ?: break
+            // An empty page, or one with nothing new, means the server isn't paging the way it says it is.
+            if (received >= total || page.received == 0 || entries.size == before) break
+            index++
         }
-        val data = get(url)
-        return parsing { parseFolder(path, data) }
+        return parsing { FolderListing(path, sortFolder(entries.values)) }
     }
 
     /** Creates a folder (and any missing parents), like the dashboard's "New folder". */

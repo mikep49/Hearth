@@ -314,6 +314,35 @@ class CasaClientTest {
         assertEquals(listOf(1024L * 1024, size.toLong()), progress)
     }
 
+    @Test fun `upload chunks go several at once and the last one only after the rest are answered`() = runTest {
+        signedIn()
+        val size = 5 * 1024 * 1024 + 3 // five full chunks and a small last one
+        val inFlight = java.util.concurrent.atomic.AtomicInteger()
+        var most = 0
+        val busyAtLast = java.util.concurrent.atomic.AtomicInteger(-1)
+        val bytes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val now = inFlight.incrementAndGet()
+                synchronized(this) { most = maxOf(most, now) }
+                val body = request.body.readUtf8()
+                val chunk = formField(body, "chunkNumber")!!
+                bytes[chunk] = request.bodySize
+                if (chunk == "6") busyAtLast.set(now - 1) else Thread.sleep(150)
+                inFlight.decrementAndGet()
+                return json(ok)
+            }
+        }
+        val progress = mutableListOf<Long>()
+        client.upload("/DATA/Videos", "clip.mp4", size.toLong(), ByteArray(size) { 7 }.inputStream()) { done, _ -> progress += done }
+
+        assertEquals(6, bytes.size)
+        assertTrue("chunks should overlap, most at once was $most", most in 2..3)
+        assertEquals("nothing else should be in flight when the last chunk arrives", 0, busyAtLast.get())
+        assertEquals(size.toLong(), progress.last())
+        assertEquals(progress.sorted(), progress)
+    }
+
     @Test fun `installing fetches the store's compose file and posts it back`() = runTest {
         signedIn()
         val yaml = "name: jellyfin\nservices: {}\n"

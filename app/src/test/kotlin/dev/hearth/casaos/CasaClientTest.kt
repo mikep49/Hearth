@@ -5,6 +5,8 @@ import dev.hearth.casaos.data.CasaClient
 import dev.hearth.casaos.data.CasaException
 import dev.hearth.casaos.data.Credentials
 import dev.hearth.casaos.data.TokenDto
+import dev.hearth.casaos.data.TrashItem
+import dev.hearth.casaos.data.TrashRefusal
 import kotlinx.coroutines.test.runTest
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -283,6 +285,71 @@ class CasaClientTest {
         server.takeRequest().let {
             assertEquals("POST", it.method); assertEquals("/v1/batch/task", it.path)
             assertEquals("""{"type":"move","to":"/DATA/Media","style":"skip","item":[{"from":"/DATA/a"}]}""", it.body.readUtf8())
+        }
+    }
+
+    @Test fun `only ReCasaOS is sent deletes to its trash, asked once per server`() = runTest {
+        signedIn()
+        server.enqueue(json("""{"success":200,"message":"ok","data":{"initialized":true,"key":"","gpus":0}}"""))
+        assertEquals(false, client.hasTrash())
+        assertEquals(false, client.hasTrash())
+        assertEquals("/v1/users/status", server.takeRequest().path)
+        assertEquals(2, server.requestCount) // with the sign-in
+
+        creds.baseUrl = "http://${hostPort()}/" // another server, as far as it knows: asked again
+        server.enqueue(json("""{"success":200,"message":"ok","data":{"initialized":true,"first_admin":"web"}}"""))
+        assertEquals(true, client.hasTrash())
+        assertEquals(true, client.hasTrash())
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun `a server that can't be asked has no trash until it answers`() = runTest {
+        signedIn()
+        server.enqueue(json("""{"success":500,"message":"busy"}""", 500))
+        assertEquals(false, client.hasTrash())
+        server.enqueue(json("""{"success":200,"message":"ok","data":{"first_admin":"web"}}"""))
+        assertEquals(true, client.hasTrash())
+    }
+
+    @Test fun `moving to the trash sends the flag, and says what stayed`() = runTest {
+        signedIn()
+        server.enqueue(json(ok))
+        assertEquals(emptyList<TrashRefusal>(), client.moveToTrash(listOf("/DATA/a", "/DATA/b c")))
+        server.takeRequest().let {
+            assertEquals("DELETE", it.method); assertEquals("/v1/batch?to_trash=true", it.path)
+            assertEquals("""["/DATA/a","/DATA/b c"]""", it.body.readUtf8())
+        }
+
+        server.enqueue(json(
+            """{"success":60007,"message":"Cannot be moved to the trash","data":[{"path":"/media/usb/x","reason":"cannot be moved to the trash: read-only file system"}]}""",
+            409,
+        ))
+        assertEquals(
+            listOf(TrashRefusal("/media/usb/x", "cannot be moved to the trash: read-only file system")),
+            client.moveToTrash(listOf("/DATA/a", "/media/usb/x")),
+        )
+
+        // Any other failure is one.
+        server.enqueue(json("""{"success":500,"message":"permission denied"}""", 500))
+        val e = assertThrows(CasaException.Server::class.java) { runTestBlocking { client.moveToTrash(listOf("/DATA/a")) } }
+        assertEquals("permission denied", e.message)
+    }
+
+    @Test fun `the trash is listed and put back by disk and name`() = runTest {
+        signedIn()
+        server.enqueue(json(
+            """{"success":200,"message":"ok","data":{"items":[{"trash":"/DATA","name":"a.jpg.2","path":"/DATA/Photos/a.jpg",
+            "deleted_at":"2026-12-10T10:00:00+01:00","is_dir":false,"size":12}],"size":12,"retention_days":30}}""",
+        ))
+        val items = client.trash()
+        assertEquals(listOf(TrashItem("/DATA", "a.jpg.2", "/DATA/Photos/a.jpg", "2026-12-10T10:00:00+01:00", false)), items)
+        assertEquals("/v1/file/trash", server.takeRequest().path)
+
+        server.enqueue(json("""{"success":200,"message":"ok","data":["/DATA/Photos/a (restored).jpg"]}"""))
+        assertEquals(listOf("/DATA/Photos/a (restored).jpg"), client.restoreFromTrash(items))
+        server.takeRequest().let {
+            assertEquals("POST", it.method); assertEquals("/v1/file/trash/restore", it.path)
+            assertEquals("""[{"trash":"/DATA","name":"a.jpg.2"}]""", it.body.readUtf8())
         }
     }
 

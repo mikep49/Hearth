@@ -93,7 +93,9 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -104,6 +106,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -156,6 +159,7 @@ import dev.hearth.casaos.data.mimeTypeOf
 import dev.hearth.casaos.data.previewKind
 import dev.hearth.casaos.data.renamed
 import dev.hearth.casaos.data.searchFiles
+import dev.hearth.casaos.data.trashedItems
 import dev.hearth.casaos.data.uniqueName
 import dev.hearth.casaos.data.walkFolders
 import dev.hearth.casaos.data.without
@@ -210,6 +214,12 @@ enum class UploadConflict { Replace, KeepBoth, Skip }
 /** A file to hand to another app. */
 data class Launch(val uri: Uri, val mime: String, val name: String, val share: Boolean)
 
+/** Items to delete for good once the user agrees; [refused] is why they couldn't go to the trash, if that was tried. */
+data class DeleteConfirm(val entries: List<FileEntry>, val refused: String? = null)
+
+/** Items just moved to the server's trash, which the message saying so offers to put back. */
+data class Trashed(val message: String, val entries: List<FileEntry>)
+
 data class FilesState(
     val path: String = ROOT,
     val listing: FolderListing? = null,
@@ -219,6 +229,7 @@ data class FilesState(
     val transfer: Transfer? = null,
     val clipboard: Clipboard? = null,
     val pendingUpload: PendingUpload? = null,
+    val confirmDelete: DeleteConfirm? = null,
 ) {
     val canGoUp get() = path != ROOT && path != "/"
 }
@@ -255,6 +266,11 @@ class FilesViewModel(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val _trashed = MutableSharedFlow<Trashed>(extraBufferCapacity = 4)
+
+    /** Deletes that went to the server's trash, for a message with Undo. */
+    val trashed: SharedFlow<Trashed> = _trashed.asSharedFlow()
+
     /**
      * A file fetched for "Open with" or "Share", waiting for the screen to hand it on. Held until then, since
      * the fetch can finish while Hearth is in the background or another tab is open, where Android won't let
@@ -283,6 +299,8 @@ class FilesViewModel(
 
     init {
         open(ROOT)
+        // Learnt now, so the first delete doesn't wait on it.
+        viewModelScope.launch { client.hasTrash() }
         viewModelScope.launch { transfers.current.collect { t -> _state.update { it.copy(transfer = t) } } }
         viewModelScope.launch {
             folderChanges.collect { dir ->
@@ -546,21 +564,93 @@ class FilesViewModel(
         }
     }
 
-    fun delete(entries: List<FileEntry>) {
+    /**
+     * The user asked to delete [entries]. Where the server has a trash (ReCasaOS) they go there at once, and the
+     * message saying so offers Undo; otherwise, and for any the trash won't take, [FilesState.confirmDelete] asks
+     * first, since that delete is for good.
+     */
+    fun requestDelete(entries: List<FileEntry>) {
         if (entries.isEmpty()) return
         viewModelScope.launch {
-            if (change("Couldn't delete") { client.delete(entries.map { it.path }) }) {
-                patchIndex { it.without(entries.map { e -> e.path }) }
-                galleryLoader.deleted(entries.mapTo(HashSet()) { it.path })
-                _messages.emit(if (entries.size == 1) "Deleted ${entries[0].name}" else "Deleted ${plural(entries.size, "item")}")
-                // Search results can come from any folder, including ones above the open folder.
-                val here = _state.value.path
-                val gone = entries.firstOrNull { here == it.path || here.startsWith(it.path.trimEnd('/') + "/") }
-                if (gone != null) open(parentOf(gone.path))
-                else if (entries.any { parentOf(it.path) == here }) open(here)
+            if (!client.hasTrash()) {
+                _state.update { it.copy(confirmDelete = DeleteConfirm(entries)) }
+                return@launch
+            }
+            val refusals = try {
+                client.moveToTrash(entries.map { it.path })
+            } catch (e: CasaException) {
+                _messages.emit("Couldn't delete: ${e.message}")
+                return@launch
+            }
+            // The server answers with each path as it spells it, which is normally as sent.
+            val refusedPaths = refusals.mapTo(HashSet()) { it.path }
+            val refusedNames = refusals.mapTo(HashSet()) { it.path.substringAfterLast('/') }
+            val refused = entries.filter { it.path in refusedPaths }.takeIf { it.size == refusals.size }
+                ?: entries.filter { it.path in refusedPaths || it.name in refusedNames }
+            val moved = entries - refused.toSet()
+            if (moved.isNotEmpty()) {
+                removed(moved)
+                _trashed.emit(Trashed("Moved ${what(moved)} to the trash", moved))
+            }
+            if (refused.isNotEmpty()) {
+                val why = refusals.map { it.reason.trim().trimEnd('.') }.filter { it.isNotEmpty() }.distinct().singleOrNull()
+                _state.update { it.copy(confirmDelete = DeleteConfirm(refused, why?.replaceFirstChar(Char::uppercaseChar) ?: "The trash can't take them")) }
             }
         }
     }
+
+    /** The user said no to [FilesState.confirmDelete]. */
+    fun cancelDelete() = _state.update { it.copy(confirmDelete = null) }
+
+    /** Deletes [FilesState.confirmDelete] for good, as the user agreed. */
+    fun confirmDelete() {
+        val entries = _state.value.confirmDelete?.entries ?: return
+        _state.update { it.copy(confirmDelete = null) }
+        viewModelScope.launch {
+            if (change("Couldn't delete") { client.delete(entries.map { it.path }) }) {
+                removed(entries)
+                _messages.emit("Deleted ${what(entries)}")
+            }
+        }
+    }
+
+    /** Follows [entries] being gone from the server: from search, the gallery and the open folder. */
+    private fun removed(entries: List<FileEntry>) {
+        patchIndex { it.without(entries.map { e -> e.path }) }
+        galleryLoader.deleted(entries.mapTo(HashSet()) { it.path })
+        // Search results can come from any folder, including ones above the open folder.
+        val here = _state.value.path
+        val gone = entries.firstOrNull { here == it.path || here.startsWith(it.path.trimEnd('/') + "/") }
+        if (gone != null) open(parentOf(gone.path))
+        else if (entries.any { parentOf(it.path) == here }) open(here)
+    }
+
+    /** Puts what [trashed] moved to the trash back where it was. */
+    fun undo(trashed: Trashed) {
+        val entries = trashed.entries
+        viewModelScope.launch {
+            try {
+                val items = trashedItems(client.trash(), entries.map { it.path })
+                if (items.isEmpty()) {
+                    _messages.emit("Couldn't put back ${what(entries)}: ${if (entries.size == 1) "it's" else "they're"} no longer in the trash")
+                    return@launch
+                }
+                val back = client.restoreFromTrash(items)
+                // Back under the same names, or new ones when those were taken meanwhile: look again for search and the gallery.
+                filesChanged()
+                val here = _state.value.path
+                if ((back + entries.map { it.path }).any { parentOf(it) == here }) open(here)
+                _messages.emit(
+                    if (items.size == entries.size) "Put back ${what(entries)}"
+                    else "Put back ${items.size} of ${entries.size} items. The rest are no longer in the trash.",
+                )
+            } catch (e: CasaException) {
+                _messages.emit("Couldn't put back ${what(entries)}: ${e.message}")
+            }
+        }
+    }
+
+    private fun what(entries: List<FileEntry>) = if (entries.size == 1) entries[0].name else plural(entries.size, "item")
 
     fun cut(entries: List<FileEntry>, move: Boolean) = _state.update { it.copy(clipboard = Clipboard(entries, move)) }
 
@@ -627,7 +717,6 @@ const val TEXT_PREVIEW_BYTES = 256 * 1024
 private sealed interface FileDialog {
     data object NewFolder : FileDialog
     data class Rename(val entry: FileEntry) : FileDialog
-    data class Delete(val entries: List<FileEntry>) : FileDialog
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -682,6 +771,15 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
     BackHandler(enabled = gallery != null) { viewModel.closeGallery() }
     BackHandler(enabled = selecting) { selected = emptyMap() }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
+    // Opening another folder makes a new selection, and this outlives that, so it clears whichever is current.
+    val clearSelection by rememberUpdatedState({ selected = emptyMap() })
+    LaunchedEffect(viewModel) {
+        viewModel.trashed.collect { t ->
+            clearSelection()
+            val undo = snackbar.showSnackbar(t.message, actionLabel = "Undo", withDismissAction = true, duration = SnackbarDuration.Long)
+            if (undo == SnackbarResult.ActionPerformed) viewModel.undo(t)
+        }
+    }
     // Only while Hearth is in front and unlocked: Android ignores the picker from the background, and over the
     // lock screen it would let the file out without the fingerprint or PIN.
     val pendingLaunch by viewModel.launch.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
@@ -813,7 +911,7 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                                     FileAction.Rename -> dialog = FileDialog.Rename(entry)
                                     FileAction.Copy -> viewModel.cut(listOf(entry), move = false)
                                     FileAction.Move -> viewModel.cut(listOf(entry), move = true)
-                                    FileAction.Delete -> dialog = FileDialog.Delete(listOf(entry))
+                                    FileAction.Delete -> viewModel.requestDelete(listOf(entry))
                                 }
                             }
                             // Room at the bottom so the last item isn't under the + button or the selection's actions.
@@ -911,7 +1009,7 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
             SelectionActions(
                 onCopy = { viewModel.cut(takeSelection(), move = false); viewModel.closeGallery() },
                 onMove = { viewModel.cut(takeSelection(), move = true); viewModel.closeGallery() },
-                onDelete = { dialog = FileDialog.Delete(selected.values.toList().withoutNested()) },
+                onDelete = { viewModel.requestDelete(selected.values.toList().withoutNested()) },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 20.dp),
             )
         } else if (open == null) Box(Modifier.align(Alignment.BottomEnd).padding(20.dp)) {
@@ -956,22 +1054,27 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
             onDismiss = { dialog = null },
             onConfirm = { viewModel.rename(d.entry, it); dialog = null },
         )
-        is FileDialog.Delete -> AlertDialog(
-            onDismissRequest = { dialog = null },
-            title = { Text("Delete ${d.entries.singleOrNull()?.name ?: plural(d.entries.size, "item")}?") },
-            text = { Text(deleteWarning(d.entries)) },
+        null -> Unit
+    }
+
+    state.confirmDelete?.let { d ->
+        AlertDialog(
+            onDismissRequest = viewModel::cancelDelete,
+            title = {
+                val what = d.entries.singleOrNull()?.name ?: plural(d.entries.size, "item")
+                Text(if (d.refused != null) "Delete $what for good?" else "Delete $what?")
+            },
+            text = { Text(listOfNotNull(d.refused?.let { "$it." }, deleteWarning(d.entries)).joinToString("\n\n")) },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.delete(d.entries)
+                    viewModel.confirmDelete()
                     selected = emptyMap()
-                    dialog = null
                 }) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
             },
-            dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = viewModel::cancelDelete) { Text("Cancel") } },
         )
-        null -> Unit
     }
 
     state.pendingUpload?.let { UploadConflictDialog(it, onChoice = viewModel::resolveUpload) }

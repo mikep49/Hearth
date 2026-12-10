@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -108,12 +109,15 @@ class StoreViewModel(private val client: CasaClient) : ViewModel() {
     init { load() }
 
     fun load() {
+        if (_state.value.loading && _state.value.apps != null) return
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             try {
                 val apps = client.storeApps()
                 _state.update { it.copy(apps = apps, loading = false) }
             } catch (e: CasaException) {
+                // With a list already showing, it stays, and a message says why it's not newer.
+                if (_state.value.apps != null) _messages.emit("Couldn't reload the App Store: ${e.message}")
                 _state.update { it.copy(loading = false, error = e.message) }
             }
         }
@@ -182,35 +186,37 @@ fun StoreScreen(viewModel: StoreViewModel, onClose: () -> Unit, modifier: Modifi
                                 (q.isEmpty() || a.title.contains(q, true) || a.tagline?.contains(q, true) == true || a.developer?.contains(q, true) == true)
                         }
                     }
-                    AppGrid { columns ->
-                        item(key = "search", span = { GridItemSpan(maxLineSpan) }, contentType = "search") {
-                            SearchField(query, { query = it }, "Search ${apps.size} apps")
-                        }
-                        if (categories.size > 1) {
-                            item(key = "categories", span = { GridItemSpan(maxLineSpan) }, contentType = "categories") {
-                                Row(
-                                    Modifier.padding(top = 10.dp, bottom = 8.dp).horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    FilterChip(selected = category == null, onClick = { category = null }, label = { Text("All") })
-                                    categories.forEach { c ->
-                                        FilterChip(selected = category == c, onClick = { category = if (category == c) null else c }, label = { Text(c) })
+                    PullToRefreshBox(state.loading, viewModel::load, Modifier.fillMaxSize()) {
+                        AppGrid { columns ->
+                            item(key = "search", span = { GridItemSpan(maxLineSpan) }, contentType = "search") {
+                                SearchField(query, { query = it }, "Search ${apps.size} apps")
+                            }
+                            if (categories.size > 1) {
+                                item(key = "categories", span = { GridItemSpan(maxLineSpan) }, contentType = "categories") {
+                                    Row(
+                                        Modifier.padding(top = 10.dp, bottom = 8.dp).horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        FilterChip(selected = category == null, onClick = { category = null }, label = { Text("All") })
+                                        categories.forEach { c ->
+                                            FilterChip(selected = category == c, onClick = { category = if (category == c) null else c }, label = { Text(c) })
+                                        }
                                     }
                                 }
                             }
-                        }
-                        itemsIndexed(shown, key = { _, it -> it.id }, contentType = { _, _ -> "app" }) { i, app ->
-                            StoreRow(
-                                app,
-                                shape = if (columns == 1) groupShape(i, shown.size) else RoundedCornerShape(CardRadius),
-                                installed = state.isInstalled(app),
-                                installing = app.id in state.installing,
-                                onOpen = { selectedId = app.id },
-                                onInstall = { viewModel.install(app) },
-                            )
-                        }
-                        if (shown.isEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }) { Text("No apps match.", Modifier.padding(top = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            itemsIndexed(shown, key = { _, it -> it.id }, contentType = { _, _ -> "app" }) { i, app ->
+                                StoreRow(
+                                    app,
+                                    shape = if (columns == 1) groupShape(i, shown.size) else RoundedCornerShape(CardRadius),
+                                    installed = state.isInstalled(app),
+                                    installing = app.id in state.installing,
+                                    onOpen = { selectedId = app.id },
+                                    onInstall = { viewModel.install(app) },
+                                )
+                            }
+                            if (shown.isEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }) { Text("No apps match.", Modifier.padding(top = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
                         }
                     }
                 }

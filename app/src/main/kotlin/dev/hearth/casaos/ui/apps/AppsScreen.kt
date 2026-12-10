@@ -52,6 +52,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -125,6 +126,8 @@ data class AppsState(
     val apps: List<InstalledApp>? = null,
     val busy: Set<String> = emptySet(),
     val error: String? = null,
+    /** Pulled down to read the list again, and that reading isn't back yet. */
+    val refreshing: Boolean = false,
 )
 
 class AppsViewModel(private val client: CasaClient) : ViewModel() {
@@ -138,6 +141,19 @@ class AppsViewModel(private val client: CasaClient) : ViewModel() {
         while (true) {
             refresh()
             delay(8_000)
+        }
+    }
+
+    /** Reads the list again now, for pulling the screen down, rather than at the next poll. */
+    fun pullRefresh() {
+        if (_state.value.refreshing) return
+        _state.update { it.copy(refreshing = true) }
+        viewModelScope.launch {
+            try {
+                refresh()
+            } finally {
+                _state.update { it.copy(refreshing = false) }
+            }
         }
     }
 
@@ -264,66 +280,68 @@ fun AppsScreen(
             }
             val running = remember(apps) { apps.count { it.state == AppState.Running } }
             // One column on a phone, as one grouped list; wider screens fit two or three app cards side by side.
-            AppGrid { columns ->
-                item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
-                    ScreenHeader("Apps", subtitle = { HeaderSubtitle("$running of ${apps.size} running") }) {
-                        FilledTonalButton(onClick = onOpenStore) {
-                            Icon(Icons.Rounded.Storefront, null, Modifier.size(18.dp))
-                            Text("App Store", Modifier.padding(start = 8.dp))
+            PullToRefreshBox(state.refreshing, viewModel::pullRefresh, Modifier.fillMaxSize()) {
+                AppGrid { columns ->
+                    item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+                        ScreenHeader("Apps", subtitle = { HeaderSubtitle("$running of ${apps.size} running") }) {
+                            FilledTonalButton(onClick = onOpenStore) {
+                                Icon(Icons.Rounded.Storefront, null, Modifier.size(18.dp))
+                                Text("App Store", Modifier.padding(start = 8.dp))
+                            }
                         }
                     }
-                }
-                // The list on screen is the last one that loaded; say so rather than let it pass for current.
-                state.error?.let { error ->
-                    item(key = "error", span = { GridItemSpan(maxLineSpan) }, contentType = "error") {
-                        ListRow(
-                            "Can't reach your server",
-                            Modifier.padding(top = 8.dp),
-                            subtitle = "$error · showing the last list",
-                            icon = Icons.Rounded.CloudOff,
-                            iconTint = MaterialTheme.colorScheme.error,
-                            shape = RoundedCornerShape(CardRadius),
-                        )
-                    }
-                }
-                item(key = "search", span = { GridItemSpan(maxLineSpan) }, contentType = "search") {
-                    SearchField(query, { query = it }, "Search ${apps.size} apps", Modifier.padding(top = 8.dp))
-                }
-                item(key = "filters", span = { GridItemSpan(maxLineSpan) }, contentType = "filters") {
-                    Row(Modifier.padding(top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Filter.entries.forEach { f ->
-                            FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) })
+                    // The list on screen is the last one that loaded; say so rather than let it pass for current.
+                    state.error?.let { error ->
+                        item(key = "error", span = { GridItemSpan(maxLineSpan) }, contentType = "error") {
+                            ListRow(
+                                "Can't reach your server",
+                                Modifier.padding(top = 8.dp),
+                                subtitle = "$error · showing the last list",
+                                icon = Icons.Rounded.CloudOff,
+                                iconTint = MaterialTheme.colorScheme.error,
+                                shape = RoundedCornerShape(CardRadius),
+                            )
                         }
                     }
-                }
-                itemsIndexed(shown, key = { _, it -> it.id }, contentType = { _, _ -> "app" }) { i, app ->
-                    val webUrl = app.webUrl(serverBaseUrl)
-                    AppRow(
-                        app = app,
-                        shape = if (columns == 1) groupShape(i, shown.size) else RoundedCornerShape(CardRadius),
-                        busy = app.id in state.busy,
-                        onOpen = { selectedId = app.id },
-                        onToggle = {
-                            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            viewModel.perform(app, if (app.state == AppState.Running) AppAction.Stop else AppAction.Start)
-                        },
-                        // Only apps with a web UI can become a home screen app.
-                        onCreateApp = if (webUrl != null) { { createApp(app.name, webUrl, app.iconUrl) } } else null,
-                        onUninstall = { uninstallId = app.id },
-                    )
-                }
-                if (shown.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(
-                            when {
-                                q.isEmpty() -> "Nothing here."
-                                filter == Filter.All -> "No apps match \"$q\"."
-                                else -> "No ${filter.label.lowercase()} apps match \"$q\"."
+                    item(key = "search", span = { GridItemSpan(maxLineSpan) }, contentType = "search") {
+                        SearchField(query, { query = it }, "Search ${apps.size} apps", Modifier.padding(top = 8.dp))
+                    }
+                    item(key = "filters", span = { GridItemSpan(maxLineSpan) }, contentType = "filters") {
+                        Row(Modifier.padding(top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Filter.entries.forEach { f ->
+                                FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) })
+                            }
+                        }
+                    }
+                    itemsIndexed(shown, key = { _, it -> it.id }, contentType = { _, _ -> "app" }) { i, app ->
+                        val webUrl = app.webUrl(serverBaseUrl)
+                        AppRow(
+                            app = app,
+                            shape = if (columns == 1) groupShape(i, shown.size) else RoundedCornerShape(CardRadius),
+                            busy = app.id in state.busy,
+                            onOpen = { selectedId = app.id },
+                            onToggle = {
+                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                viewModel.perform(app, if (app.state == AppState.Running) AppAction.Stop else AppAction.Start)
                             },
-                            Modifier.padding(top = 24.dp).fillMaxWidth(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
+                            // Only apps with a web UI can become a home screen app.
+                            onCreateApp = if (webUrl != null) { { createApp(app.name, webUrl, app.iconUrl) } } else null,
+                            onUninstall = { uninstallId = app.id },
                         )
+                    }
+                    if (shown.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Text(
+                                when {
+                                    q.isEmpty() -> "Nothing here."
+                                    filter == Filter.All -> "No apps match \"$q\"."
+                                    else -> "No ${filter.label.lowercase()} apps match \"$q\"."
+                                },
+                                Modifier.padding(top = 24.dp).fillMaxWidth(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }

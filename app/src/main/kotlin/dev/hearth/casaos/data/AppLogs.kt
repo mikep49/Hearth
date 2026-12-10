@@ -54,3 +54,30 @@ fun newestLinesWithin(lines: List<String>, maxChars: Int): Pair<String, Int> {
     val kept = lines.subList(start, lines.size)
     return kept.joinToString("\n") to kept.size
 }
+
+/**
+ * [shown] with the new lines from [tail] added at the end, for live updates that fetch only the last
+ * [requested] lines. The start of [tail] has to line up with the end of [shown]; the longest such overlap is
+ * taken, so a log that repeats itself exactly can lose a repeat, but never gains a copy. Keeps at most [max]
+ * lines, dropping the oldest. Returns [shown] itself when nothing is new, so the page doesn't redraw.
+ *
+ * Null when [tail] doesn't overlap at least half of itself with [shown]: more came in than it holds, the
+ * container was recreated, or (for an app with several containers) their lines came back interleaved
+ * differently. The caller then loads the whole log again.
+ */
+fun appendLogTail(shown: List<String>, tail: List<String>, requested: Int, max: Int): List<String>? {
+    // Fewer lines than asked for: that's the whole log.
+    if (tail.size < requested) return if (tail == shown) shown else tail
+    val most = minOf(shown.size, tail.size)
+    val least = (tail.size + 1) / 2
+    for (k in most downTo least) {
+        if (shown.subList(shown.size - k, shown.size) != tail.subList(0, k)) continue
+        if (k == tail.size) return shown
+        val merged = ArrayList<String>(shown.size + tail.size - k).apply {
+            addAll(shown)
+            addAll(tail.subList(k, tail.size))
+        }
+        return if (merged.size > max) merged.takeLast(max) else merged
+    }
+    return null
+}

@@ -89,6 +89,7 @@ import androidx.lifecycle.viewModelScope
 import dev.hearth.casaos.data.CasaClient
 import dev.hearth.casaos.data.CasaException
 import dev.hearth.casaos.data.LogHistory
+import dev.hearth.casaos.data.appendLogTail
 import dev.hearth.casaos.data.filterLogLines
 import dev.hearth.casaos.data.logLines
 import dev.hearth.casaos.data.matchRanges
@@ -122,23 +123,33 @@ class AppLogsViewModel(private val client: CasaClient, private val appId: String
     var ui by mutableStateOf(AppLogsUi())
         private set
 
+    /** The last whole log loaded, to skip splitting it again when a refresh brings back the same. */
     private var raw: String? = null
+    /** The last tail a live update fetched, to skip one that brings nothing new. */
+    private var tail: String? = null
     private var job: Job? = null
 
-    /** Reloads every [LIVE_INTERVAL_MS] while live; call it only while the page is visible. */
+    /**
+     * Keeps the log up to date every [LIVE_INTERVAL_MS] while live; call it only while the page is visible.
+     * After the first load it fetches only the newest [LIVE_TAIL_LINES] and adds what's new to the end,
+     * rather than the whole history every time.
+     */
     suspend fun poll() {
         while (true) {
             if (ui.live) {
-                refresh()
+                start(whole = false)
                 job?.join()
             }
             delay(LIVE_INTERVAL_MS)
         }
     }
 
-    fun refresh() {
+    /** Loads the whole log again, as far back as [AppLogsUi.history] reaches. */
+    fun refresh() = start(whole = true)
+
+    private fun start(whole: Boolean) {
         if (job?.isActive == true) return
-        job = viewModelScope.launch { fetch() }
+        job = viewModelScope.launch { if (whole || ui.lines == null) load() else follow() }
     }
 
     fun setLive(live: Boolean) {
@@ -153,10 +164,10 @@ class AppLogsViewModel(private val client: CasaClient, private val appId: String
         if (history == ui.history) return
         ui = ui.copy(history = history)
         job?.cancel()
-        job = viewModelScope.launch { fetch() }
+        job = viewModelScope.launch { load() }
     }
 
-    private suspend fun fetch() {
+    private suspend fun load() {
         val history = ui.history
         ui = ui.copy(loading = true)
         try {
@@ -165,6 +176,7 @@ class AppLogsViewModel(private val client: CasaClient, private val appId: String
             val lines = if (text == raw && ui.lines != null) ui.lines else withContext(Dispatchers.Default) { logLines(text) }
             if (history == ui.history) {
                 raw = text
+                tail = null
                 ui = ui.copy(lines = lines, error = null, updatedAt = System.currentTimeMillis())
             }
         } catch (e: CasaException) {
@@ -174,8 +186,34 @@ class AppLogsViewModel(private val client: CasaClient, private val appId: String
         }
     }
 
+    private suspend fun follow() {
+        val history = ui.history
+        val shown = ui.lines ?: return load()
+        ui = ui.copy(loading = true)
+        try {
+            val text = client.appLogs(appId, LIVE_TAIL_LINES)
+            if (history != ui.history) return
+            val lines = if (text == tail) {
+                shown
+            } else {
+                withContext(Dispatchers.Default) {
+                    appendLogTail(shown, logLines(text), LIVE_TAIL_LINES, max = maxOf(history.lines, shown.size))
+                } ?: return load() // Too much came in to line the two up.
+            }
+            if (lines !== shown) raw = null
+            tail = text
+            ui = ui.copy(lines = lines, error = null, updatedAt = System.currentTimeMillis())
+        } catch (e: CasaException) {
+            ui = ui.copy(error = e.message)
+        } finally {
+            ui = ui.copy(loading = false)
+        }
+    }
+
     private companion object {
         const val LIVE_INTERVAL_MS = 3_000L
+        /** Per container. Live updates add up to half of this each time before falling back to a whole load. */
+        const val LIVE_TAIL_LINES = 200
     }
 }
 

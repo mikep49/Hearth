@@ -1,10 +1,13 @@
 package dev.hearth.casaos
 
+import dev.hearth.casaos.data.appendLogTail
 import dev.hearth.casaos.data.filterLogLines
 import dev.hearth.casaos.data.logLines
 import dev.hearth.casaos.data.matchRanges
 import dev.hearth.casaos.data.newestLinesWithin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class AppLogsTest {
@@ -37,5 +40,40 @@ class AppLogsTest {
         // Each line costs its length plus a newline.
         assertEquals("bbbb\ncccc" to 2, newestLinesWithin(lines, 10))
         assertEquals("" to 0, newestLinesWithin(lines, 3))
+    }
+
+    @Test fun `a live tail adds only the lines that are new`() {
+        val shown = (1..10).map { "line $it" }
+        val tail = (7..13).map { "line $it" }
+        assertEquals((1..13).map { "line $it" }, appendLogTail(shown, tail, requested = 7, max = 100))
+    }
+
+    @Test fun `a live tail with nothing new keeps the same list`() {
+        val shown = (1..10).map { "line $it" }
+        assertSame(shown, appendLogTail(shown, shown.takeLast(4), requested = 4, max = 100))
+    }
+
+    @Test fun `a live tail drops the oldest lines past the limit`() {
+        val shown = (1..10).map { "line $it" }
+        val tail = (9..12).map { "line $it" }
+        assertEquals((3..12).map { "line $it" }, appendLogTail(shown, tail, requested = 4, max = 10))
+    }
+
+    @Test fun `a short tail is the whole log`() {
+        val shown = listOf("old a", "old b", "old c")
+        assertEquals(listOf("new"), appendLogTail(shown, listOf("new"), requested = 4, max = 100))
+    }
+
+    @Test fun `a tail that barely lines up asks for a whole load`() {
+        val shown = (1..10).map { "line $it" }
+        // Only one of four overlaps: more came in than the tail could show reliably.
+        assertNull(appendLogTail(shown, listOf("line 10", "x", "y", "z"), requested = 4, max = 100))
+        assertNull(appendLogTail(shown, listOf("a", "b", "c", "d"), requested = 4, max = 100))
+    }
+
+    @Test fun `repeated lines take the longest overlap rather than adding copies`() {
+        val shown = listOf("start", "ping", "ping", "ping")
+        assertSame(shown, appendLogTail(shown, listOf("ping", "ping", "ping"), requested = 3, max = 100))
+        assertEquals(shown + "pong", appendLogTail(shown, listOf("ping", "ping", "pong"), requested = 3, max = 100))
     }
 }

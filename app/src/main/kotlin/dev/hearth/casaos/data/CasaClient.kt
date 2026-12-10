@@ -1,6 +1,13 @@
 package dev.hearth.casaos.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -310,6 +317,12 @@ class CasaClient(
      * Uploads a file into the folder [dir], the way the dashboard's uploader does: in chunks, so a large video
      * doesn't need one huge request, and the server joins them once the last one arrives. An existing file with
      * the same name is replaced. [size] must be the exact length of [input].
+     *
+     * Up to [UPLOAD_PARALLEL] chunks are on their way at once, so a slow round trip (Tailscale, mobile data)
+     * doesn't leave the connection idle between chunks. The last chunk goes alone, after all the others have
+     * been answered: CasaOS joins the file when it counts every chunk in its temporary folder, and a chunk's
+     * file is there before its bytes are all written, so a last chunk racing an earlier one could join a
+     * file with a piece missing.
      */
     suspend fun upload(
         dir: String,
@@ -320,19 +333,9 @@ class CasaClient(
     ) {
         val totalChunks = if (size <= 0) 1 else ((size + UPLOAD_CHUNK - 1) / UPLOAD_CHUNK).toInt()
         val identifier = "$size-" + name.replace(Regex("[^0-9A-Za-z_-]"), "")
-        val buf = ByteArray(UPLOAD_CHUNK)
-        var sent = 0L
-        for (chunk in 1..totalChunks) {
-            // Fill the chunk fully: a stream may return fewer bytes than asked.
-            var len = 0
-            withContext(Dispatchers.IO) {
-                while (len < buf.size) {
-                    val n = input.read(buf, len, buf.size - len)
-                    if (n < 0) break
-                    len += n
-                }
-            }
-            val part = buf.copyOf(len).toRequestBody("application/octet-stream".toMediaType())
+        val octets = "application/octet-stream".toMediaType()
+
+        suspend fun send(chunk: Int, buf: ByteArray, len: Int) {
             val form = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
                 .addFormDataPart("chunkNumber", chunk.toString())
                 .addFormDataPart("chunkSize", UPLOAD_CHUNK.toString())
@@ -343,12 +346,55 @@ class CasaClient(
                 .addFormDataPart("relativePath", name)
                 .addFormDataPart("totalChunks", totalChunks.toString())
                 .addFormDataPart("path", dir)
-                .addFormDataPart("file", name, part)
+                .addFormDataPart("file", name, buf.toRequestBody(octets, 0, len))
                 .build()
             execute(uploads, request("v1", "file", "upload").post(form).build())
-            sent += len
-            onProgress(sent, size)
         }
+
+        // Each buffer goes back in the pool once the server has answered for its chunk, so at most
+        // UPLOAD_PARALLEL chunks are held in memory however big the file is.
+        val pool = Channel<ByteArray>(UPLOAD_PARALLEL)
+        var made = 0
+        val progress = Mutex()
+        var sent = 0L
+        coroutineScope {
+            val sending = ArrayList<Job>()
+            for (chunk in 1..totalChunks) {
+                val buf = pool.tryReceive().getOrNull()
+                    ?: if (made < UPLOAD_PARALLEL) ByteArray(UPLOAD_CHUNK).also { made++ } else pool.receive()
+                val len = readChunk(input, buf)
+                if (chunk == totalChunks) {
+                    sending.joinAll()
+                    send(chunk, buf, len)
+                    sent += len
+                    onProgress(sent, size)
+                } else {
+                    sending.removeAll { it.isCompleted }
+                    sending += launch {
+                        try {
+                            send(chunk, buf, len)
+                        } finally {
+                            pool.trySend(buf)
+                        }
+                        progress.withLock {
+                            sent += len
+                            onProgress(sent, size)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Fills [buf] from [input] as far as it goes, since a stream may return fewer bytes than asked. Returns how many. */
+    private suspend fun readChunk(input: InputStream, buf: ByteArray): Int = withContext(Dispatchers.IO) {
+        var len = 0
+        while (len < buf.size) {
+            val n = input.read(buf, len, buf.size - len)
+            if (n < 0) break
+            len += n
+        }
+        len
     }
 
     /** Uploads wait for the server to write each chunk to disk, which can be slow on a busy USB drive. */
@@ -615,6 +661,9 @@ class CasaClient(
 
 /** Matches the dashboard uploader's chunk size. */
 private const val UPLOAD_CHUNK = 1024 * 1024
+
+/** Chunks in flight at once, as many as the dashboard's uploader sends. */
+private const val UPLOAD_PARALLEL = 3
 
 // Envelope codes from ReCasaOS, which CasaOS never sends.
 /** The password was right, and the account wants a second code: see [CasaClient.verifyTwoFactor]. */

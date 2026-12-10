@@ -293,10 +293,62 @@ class CasaClient(
         execute(http, request("v1", "file", "name").put(body).build())
     }
 
-    /** Deletes files and folders (folders with everything in them), for good: ReCasaOS's trash is left out. */
+    /** Deletes files and folders (folders with everything in them), for good. */
     suspend fun delete(paths: List<String>) {
         val body = JsonArray(paths.map(::JsonPrimitive)).toString().toRequestBody(jsonType)
         execute(http, request("v1", "batch").delete(body).build())
+    }
+
+    /** The server whose answer [hasTrash] remembers, and that answer. */
+    @Volatile private var trashKnown: Pair<String, Boolean>? = null
+
+    /**
+     * Whether the server keeps what's deleted in a trash for a while, as ReCasaOS does. Asked once per server.
+     * False when it can't be asked right now, without remembering that, so the next delete asks again.
+     */
+    suspend fun hasTrash(): Boolean {
+        val base = session.baseUrl ?: return false
+        trashKnown?.let { (server, has) -> if (server == base) return has }
+        return try {
+            isReCasaOS().also { trashKnown = base to it }
+        } catch (e: CasaException) {
+            false
+        }
+    }
+
+    /**
+     * Moves files and folders to the trash of their disk, where they can be put back from with [restoreFromTrash].
+     * Only for a server that [hasTrash]: CasaOS doesn't know the flag and would delete them for good. Returns those
+     * that can't go there, which stay where they are: on a read-only or network disk, or every one of them for an
+     * account that isn't the server's owner, whose deletes are for good.
+     */
+    suspend fun moveToTrash(paths: List<String>): List<TrashRefusal> {
+        val body = JsonArray(paths.map(::JsonPrimitive)).toString().toRequestBody(jsonType)
+        val url = urlOf("v1", "batch") { addQueryParameter("to_trash", "true") }
+        val text = withContext(Dispatchers.IO) {
+            http.newCall(Request.Builder().url(url).delete(body).build()).await().use { r ->
+                val text = readBody(r)
+                if (r.code == 409 && envelopeCode(text) == TRASH_UNAVAILABLE) {
+                    return@withContext text
+                }
+                checkStatus(r.code, text)
+                unwrap(text)
+                null
+            }
+        } ?: return emptyList()
+        val data = (json.parseToJsonElement(text) as? JsonObject)?.get("data")
+        return parsing { decode<List<TrashRefusal>>(data) }
+    }
+
+    /** What's in the trash of every disk, the newest first. */
+    suspend fun trash(): List<TrashItem> = decode<TrashListing>(get("v1", "file", "trash")).items
+
+    /** Puts [items] back where they were deleted from. Returns where they are now: renamed if their name was taken. */
+    suspend fun restoreFromTrash(items: List<TrashItem>): List<String> {
+        val refs = items.map { buildJsonObject { put("trash", it.trash); put("name", it.name) } }
+        val body = JsonArray(refs).toString().toRequestBody(jsonType)
+        val data = execute(http, request("v1", "file", "trash", "restore").post(body).build())
+        return (data as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
     }
 
     /**
@@ -671,3 +723,5 @@ private const val TWO_FA_REQUIRED = 10014
 private const val TWO_FA_CODE_INVALID = 10015
 /** The account isn't an administrator, and this call is one only they may make. */
 private const val INSUFFICIENT_PERMISSIONS = 10011
+/** Some of what was to go to the trash can't: the answer's `data` lists them, and the rest went. */
+private const val TRASH_UNAVAILABLE = 60007

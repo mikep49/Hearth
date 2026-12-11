@@ -32,7 +32,7 @@ Sign in with your server's address (for example `192.168.1.20` or `casaos.local`
 | **App Store** | Browse and install apps from your server's stores |
 | **Files** | Browse, preview, upload, download, share and search everything on the server, as a list, as thumbnails or as a photo gallery. Pin folders, edit small text files, and follow copies and moves as they go. Optionally, your servers in Android's Files app too |
 | **Share to Hearth** | Share photos, videos, files or text from any app to a server folder you pick |
-| **Terminal** | An SSH shell with password or key sign-in, copy and paste, extra keys and a one-tap server update |
+| **Terminal** | An SSH shell with password or key sign-in, several sessions at once, saved one-tap commands, copy and paste, extra keys and a one-tap server update |
 | **Servers** | Save several servers and switch between them |
 | **Tailscale** | See whether you reach the server through Tailscale, with the server's Tailscale address and the other devices on your tailnet |
 | **Alerts** | Optional notifications when a server goes offline, storage is nearly full, an app stops or an update is out |

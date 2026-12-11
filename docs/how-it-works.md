@@ -100,8 +100,10 @@ Hearth runs on Android 10 or later, phones and tablets.
 - Two rows of extra keys (Esc, Tab, Ctrl, Alt, arrows, Home, End, Page up and down, and `/ - | ~`). Ctrl and Alt apply to the next key. Arrows and the page keys repeat while held.
 - Pinch to change the text size, or use **Bigger text** and **Smaller text** in the ⋮ menu. The size is remembered.
 - While the keyboard is open, the title shrinks to one line to leave more room for the terminal.
+- **Snippets:** a row of saved commands above the extra keys. Tap one to run it. One with **Run straight away** turned off is only typed, for you to finish, such as `docker restart ` followed by a container's name, and the keyboard comes up. Touch and hold a snippet to change, move or delete it, and tap **+** to add one. A name is optional: without one, the button shows the command. A snippet can hold several lines, each entered in turn. Hearth starts you off with `docker ps`, `df -h`, `free -h` and **Restart a container**. Snippets are the same for every server. **Hide snippets** in the ⋮ menu hides the row.
+- **Several sessions:** **New session** in the ⋮ menu opens another shell on the same server with the same sign-in, up to five at once. Each is its own SSH connection with its own screen and scrollback. With more than one open, tabs show under the title (in place of the address while the keyboard is open). A tab's dot pulses when its session prints something while another is shown, and turns red when its shell ends. Close a session with the × on its tab or **Close this session** in the ⋮ menu. A new session takes the lowest free number.
 - **Update server** (⋮ menu) runs `sudo apt update && sudo apt upgrade -y`.
-- The session keeps running while you switch tabs. **Disconnect** is in the ⋮ menu.
+- Sessions keep running while you switch tabs. **Disconnect** (⋮ menu) closes them all and goes back to the sign-in form.
 
 ### Tailscale
 

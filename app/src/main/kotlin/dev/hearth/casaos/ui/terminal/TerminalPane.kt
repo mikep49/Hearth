@@ -134,6 +134,12 @@ fun TerminalPane(
     val paste by rememberUpdatedState(onPaste)
     val copy by rememberUpdatedState(onCopy)
 
+    // A menu asked for on one session's screen means nothing on another's.
+    LaunchedEffect(viewModel.shownSession) {
+        pane.menuAt = null
+        pane.scrollPending = 0f
+    }
+
     // Debounced: pinching changes the size every frame, and each resize is a round trip to the server.
     LaunchedEffect(pane.size, renderer) {
         val size = pane.size

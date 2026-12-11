@@ -36,6 +36,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -101,6 +104,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termux.terminal.KeyHandler
+import dev.hearth.casaos.data.Snippet
 import dev.hearth.casaos.data.SshKey
 import dev.hearth.casaos.data.SshKeys
 import dev.hearth.casaos.ui.components.CardPadding
@@ -136,6 +140,13 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
     var menuOpen by remember { mutableStateOf(false) }
     val inputView = remember { TerminalInputView(context) }
     val live = state.ended == null
+    val snippets by viewModel.snippets.collectAsStateWithLifecycle()
+    val showSnippets by viewModel.showSnippets.collectAsStateWithLifecycle()
+    // The snippet open in its dialog to change, and whether the dialog for a new one is open.
+    var editingSnippet by remember { mutableStateOf<Snippet?>(null) }
+    var addingSnippet by remember { mutableStateOf(false) }
+    val tabbed = state.sessions.size > 1
+    val addingSession = state.connecting && state.reconnecting == null
     val paste = { readClipboard(context)?.let(viewModel::paste) ?: Unit }
     val copy = { text: String -> copyToClipboard(context, text) }
 
@@ -199,8 +210,26 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
                 onCopyAll = { copy(viewModel.allText()) },
                 fontSp = viewModel.fontSp,
                 onFontSize = viewModel::changeFontSize,
+                canAddSession = state.canAddSession && !state.connecting,
+                onNewSession = viewModel::connect,
+                showSnippets = showSnippets,
+                onShowSnippets = viewModel::setShowSnippets,
                 onUpdate = { confirmUpdate = true },
+                sessions = state.sessions.size,
+                onCloseSession = { state.current?.let(viewModel::closeSession) },
                 onDisconnect = viewModel::disconnect,
+            )
+        }
+        val tabs: @Composable (Modifier) -> Unit = { modifier ->
+            SessionTabs(
+                state.sessions,
+                state.current,
+                adding = addingSession,
+                canAdd = state.canAddSession,
+                onSelect = viewModel::showSession,
+                onClose = viewModel::closeSession,
+                onAdd = viewModel::connect,
+                modifier = modifier,
             )
         }
         // While typing, every row counts: the title shrinks to one line. It keeps its form while the menu is
@@ -209,15 +238,23 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
         var slim by remember { mutableStateOf(typing) }
         LaunchedEffect(typing, menuOpen) { if (!menuOpen) slim = typing }
         if (slim) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                StatusDot(dot)
-                Text(
-                    address,
-                    Modifier.weight(1f).padding(start = 10.dp),
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(
+                Modifier.fillMaxWidth().padding(start = if (tabbed) 12.dp else 20.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // With several sessions, their tabs take the address's place: they're what's needed while typing.
+                if (tabbed) {
+                    tabs(Modifier.weight(1f))
+                } else {
+                    StatusDot(dot)
+                    Text(
+                        address,
+                        Modifier.weight(1f).padding(start = 10.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 actions()
             }
         } else {
@@ -232,9 +269,11 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
                 },
                 actions = actions,
             )
+            if (tabbed) tabs(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp))
         }
 
-        AnimatedVisibility(state.ended != null) {
+        // The shown session ended, or one more couldn't be opened next to it.
+        AnimatedVisibility(state.ended != null || state.error != null) {
             Surface(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(16.dp),
@@ -247,10 +286,12 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
-                    if (state.connecting) {
-                        CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        TextButton(onClick = viewModel::connect, enabled = state.form.canSubmit) { Text("Reconnect") }
+                    when {
+                        state.connecting && state.reconnecting == state.current ->
+                            CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
+                        state.ended != null ->
+                            TextButton(onClick = viewModel::reconnect, enabled = state.form.canSubmit && !state.connecting) { Text("Reconnect") }
+                        else -> IconButton(onClick = viewModel::dismissError) { Icon(Icons.Rounded.Close, "Dismiss") }
                     }
                 }
             }
@@ -264,6 +305,22 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         )
 
+        if (showSnippets) {
+            SnippetBar(
+                snippets,
+                enabled = live,
+                onRun = { snippet ->
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    viewModel.runSnippet(snippet)
+                    // Typed but not run: the keyboard comes up to finish it.
+                    if (!snippet.run) inputView.showKeyboard()
+                },
+                onEdit = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); editingSnippet = it },
+                onAdd = { addingSnippet = true },
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
+            )
+        }
+
         ExtraKeys(
             ctrl = ctrl,
             alt = alt,
@@ -272,6 +329,26 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
             onKey = { inputView.input?.onKey(it, ctrl = false, alt = false, shift = false) },
             onText = { inputView.input?.onText(it) },
             onPress = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) },
+        )
+    }
+
+    if (addingSnippet) {
+        SnippetDialog(
+            editing = null,
+            onSave = { viewModel.saveSnippet(it); addingSnippet = false },
+            onDismiss = { addingSnippet = false },
+        )
+    }
+    editingSnippet?.let { editing ->
+        // Read from the list each time, so moving it updates which arrows are enabled.
+        val at = snippets.indexOfFirst { it.id == editing.id }
+        SnippetDialog(
+            editing = editing,
+            onSave = { viewModel.saveSnippet(it); editingSnippet = null },
+            onDismiss = { editingSnippet = null },
+            onDelete = { viewModel.deleteSnippet(editing.id); editingSnippet = null },
+            onMove = { by -> viewModel.moveSnippet(editing.id, by) },
+            canMove = (at > 0) to (at in 0 until snippets.lastIndex),
         )
     }
 
@@ -308,12 +385,25 @@ private fun SessionMenu(
     onCopyAll: () -> Unit,
     fontSp: Float,
     onFontSize: (Float) -> Unit,
+    canAddSession: Boolean,
+    onNewSession: () -> Unit,
+    showSnippets: Boolean,
+    onShowSnippets: (Boolean) -> Unit,
     onUpdate: () -> Unit,
+    /** How many sessions are open. */
+    sessions: Int,
+    onCloseSession: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     Box {
         IconButton(onClick = { onOpenChange(true) }) { Icon(Icons.Rounded.MoreVert, "More") }
         DropdownMenu(expanded = open, onDismissRequest = { onOpenChange(false) }) {
+            DropdownMenuItem(
+                text = { Text("New session") },
+                leadingIcon = { Icon(Icons.Rounded.Add, null) },
+                enabled = canAddSession,
+                onClick = { onOpenChange(false); onNewSession() },
+            )
             DropdownMenuItem(
                 text = { Text("Copy all output") },
                 leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
@@ -332,6 +422,11 @@ private fun SessionMenu(
                 enabled = fontSp > TerminalViewModel.MIN_FONT_SP,
                 onClick = { onFontSize(fontSp - 1f) },
             )
+            DropdownMenuItem(
+                text = { Text(if (showSnippets) "Hide snippets" else "Show snippets") },
+                leadingIcon = { Icon(Icons.Rounded.Bolt, null) },
+                onClick = { onOpenChange(false); onShowSnippets(!showSnippets) },
+            )
             HorizontalDivider()
             DropdownMenuItem(
                 text = { Text("Update server") },
@@ -339,8 +434,15 @@ private fun SessionMenu(
                 enabled = live,
                 onClick = { onOpenChange(false); onUpdate() },
             )
+            if (sessions > 1) {
+                DropdownMenuItem(
+                    text = { Text("Close this session") },
+                    leadingIcon = { Icon(Icons.Rounded.Close, null) },
+                    onClick = { onOpenChange(false); onCloseSession() },
+                )
+            }
             DropdownMenuItem(
-                text = { Text("Disconnect") },
+                text = { Text(if (sessions > 1) "Disconnect all" else "Disconnect") },
                 leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, null) },
                 onClick = { onOpenChange(false); onDisconnect() },
             )

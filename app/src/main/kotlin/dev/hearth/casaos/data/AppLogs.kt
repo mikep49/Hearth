@@ -17,6 +17,64 @@ fun logLines(text: String): List<String> {
     return if (lines.last().isEmpty()) lines.dropLast(1) else lines
 }
 
+/** How a log line stands out: [Error] lines are drawn red, [Warn] amber. */
+enum class LogLevel { Error, Warn }
+
+private const val LEVELS = "emerg(?:ency)?|alert|crit(?:ical)?|fatal|panic|severe|error|err|warn(?:ing)?|wrn|" +
+    "info|inf|notice|debug|dbg|trace|trc|verbose"
+
+/**
+ * The ways a level shows up in common log formats. Lower case "error" alone is too often part of the message
+ * ("0 errors", "GET /error"), so it only counts in brackets, as a field or before a colon.
+ */
+private val levelPattern = Regex(
+    // Upper case on its own: "2024-12-10 09:00:00 ERROR …", "WARNING:root:…".
+    """\b(${LEVELS.uppercase()})\b""" +
+        // Any case in brackets: "[error]", "[Warning]".
+        """|\[\s*((?i:$LEVELS))\s*]""" +
+        // Any case as a field: "level=error", "level":"warn", "severity: Error".
+        """|(?i:\b(?:level|lvl|severity))"?\s*[=:]\s*"?((?i:$LEVELS))\b""" +
+        // Pino and Bunyan's numbers: 40 is warn, 50 error, 60 fatal.
+        """|"level"\s*:\s*([1-6]0)\b""" +
+        // Any case before a colon: "Error: …", "main.c:3: warning: …".
+        """|\b((?i:$LEVELS)):""",
+)
+
+/** Levels further along a long line are usually part of the message, and aren't worth the search. */
+private const val LEVEL_SEARCH_CHARS = 300
+
+/**
+ * The level of [line], from the first level it names: null for info, debug and lines that name none, so a
+ * line like "INFO retrying after error" isn't taken for an error.
+ */
+fun logLevel(line: String): LogLevel? {
+    val match = levelPattern.find(line.subSequence(0, minOf(line.length, LEVEL_SEARCH_CHARS))) ?: return null
+    val word = match.groupValues.drop(1).first { it.isNotEmpty() }.lowercase()
+    return when {
+        word == "40" || word == "wrn" || word.startsWith("warn") -> LogLevel.Warn
+        word == "50" || word == "60" -> LogLevel.Error
+        word.first().isDigit() || word in quietLevels -> null
+        else -> LogLevel.Error
+    }
+}
+
+private val quietLevels = setOf("info", "inf", "notice", "debug", "dbg", "trace", "trc", "verbose")
+
+/**
+ * A timestamp at the start of a line, in brackets or not: "2024-12-10T09:00:00.123Z", "2024/12/10 09:00:00",
+ * "Dec 10 09:00:00" (syslog) or a bare "09:00:00.123".
+ */
+private val leadingTimestamp = Regex(
+    """^\[?(?:""" +
+        """\d{4}[-/.]\d{2}[-/.]\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:Z| ?[+-]\d{2}:?\d{2}| UTC)?)?""" +
+        """|[A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2}""" +
+        """|\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?""" +
+        """)]?(?=$|\W)""",
+)
+
+/** How many characters of [line] its leading timestamp takes up, or 0 when it doesn't start with one. */
+fun timestampLength(line: String): Int = leadingTimestamp.find(line)?.value?.length ?: 0
+
 /** The lines containing [query], ignoring case; all of them when it's blank. */
 fun filterLogLines(lines: List<String>, query: String): List<String> {
     val q = query.trim()

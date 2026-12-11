@@ -89,11 +89,14 @@ import androidx.lifecycle.viewModelScope
 import dev.hearth.casaos.data.CasaClient
 import dev.hearth.casaos.data.CasaException
 import dev.hearth.casaos.data.LogHistory
+import dev.hearth.casaos.data.LogLevel
 import dev.hearth.casaos.data.appendLogTail
 import dev.hearth.casaos.data.filterLogLines
+import dev.hearth.casaos.data.logLevel
 import dev.hearth.casaos.data.logLines
 import dev.hearth.casaos.data.matchRanges
 import dev.hearth.casaos.data.newestLinesWithin
+import dev.hearth.casaos.data.timestampLength
 import dev.hearth.casaos.ui.components.EmptyState
 import dev.hearth.casaos.ui.components.SearchField
 import dev.hearth.casaos.ui.components.StatusDot
@@ -226,6 +229,8 @@ private const val MAX_LINE_CHARS = 1_000
 private val LogBackground = Color(0xFF07080B)
 private val LogText = Color(0xFFC9D1D9)
 private val LogMuted = Color(0xFF8A90A0)
+private val LogError = Color(0xFFFF7B72)
+private val LogWarn = Color(0xFFE3B341)
 private val MatchBackground = Color(0x66E3B341)
 private val LogStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp, color = LogText)
 
@@ -421,7 +426,7 @@ private fun LogList(lines: List<String>, query: String, wrap: Boolean) {
             ) {
                 itemsIndexed(lines, contentType = { _, _ -> "line" }) { _, line ->
                     Text(
-                        highlighted(line, query),
+                        remember(line, query) { styledLine(line, query) },
                         style = LogStyle,
                         softWrap = wrap,
                         maxLines = if (wrap) Int.MAX_VALUE else 1,
@@ -439,11 +444,21 @@ private fun LogList(lines: List<String>, query: String, wrap: Boolean) {
     }
 }
 
-private fun highlighted(line: String, query: String): AnnotatedString {
+/** [line] in red or amber for errors and warnings, with its timestamp dimmed and [query] highlighted. */
+private fun styledLine(line: String, query: String): AnnotatedString {
+    val color = when (logLevel(line)) {
+        LogLevel.Error -> LogError
+        LogLevel.Warn -> LogWarn
+        null -> null
+    }
+    val stamp = timestampLength(line)
     val ranges = matchRanges(line, query)
-    if (ranges.isEmpty()) return AnnotatedString(line)
+    if (color == null && stamp == 0 && ranges.isEmpty()) return AnnotatedString(line)
     return buildAnnotatedString {
         append(line)
+        // Later styles win where they overlap: the timestamp stays dim on an error line, and a match stays white.
+        if (color != null) addStyle(SpanStyle(color = color), 0, line.length)
+        if (stamp > 0) addStyle(SpanStyle(color = LogMuted), 0, stamp)
         ranges.forEach { addStyle(SpanStyle(background = MatchBackground, color = Color.White), it.first, it.last + 1) }
     }
 }

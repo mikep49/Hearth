@@ -1,10 +1,13 @@
 package dev.hearth.casaos
 
+import dev.hearth.casaos.data.LogLevel
 import dev.hearth.casaos.data.appendLogTail
 import dev.hearth.casaos.data.filterLogLines
+import dev.hearth.casaos.data.logLevel
 import dev.hearth.casaos.data.logLines
 import dev.hearth.casaos.data.matchRanges
 import dev.hearth.casaos.data.newestLinesWithin
+import dev.hearth.casaos.data.timestampLength
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -26,6 +29,61 @@ class AppLogsTest {
         val lines = listOf("Starting server", "ERROR: disk full", "error again", "ok")
         assertEquals(listOf("ERROR: disk full", "error again"), filterLogLines(lines, " Error "))
         assertEquals(lines, filterLogLines(lines, "  "))
+    }
+
+    @Test fun `reads the level from common log formats`() {
+        val error = LogLevel.Error
+        val warn = LogLevel.Warn
+        mapOf(
+            "2024-12-10 09:00:00 ERROR Disk full" to error,
+            "2024-12-10T09:00:00.123Z  WARN 1 --- [main] o.s.Boot : Slow start" to warn,
+            "WARNING:root:Low memory" to warn,
+            "2024/12/10 09:00:00 [error] 29#29: *1 connect() failed" to error,
+            "[Warning] Aborted connection" to warn,
+            "time=\"2024-12-10T09:00:00Z\" level=error msg=\"boom\"" to error,
+            "{\"level\":\"warn\",\"msg\":\"slow\"}" to warn,
+            "{\"level\":50,\"time\":1733821200000,\"msg\":\"boom\"}" to error,
+            "{\"level\":40,\"msg\":\"slow\"}" to warn,
+            "Error: ENOENT: no such file or directory" to error,
+            "main.c:3:9: warning: unused variable" to warn,
+            "FATAL: password authentication failed" to error,
+            "[CRIT] out of space" to error,
+            "panic: runtime error: index out of range" to error,
+        ).forEach { (line, level) -> assertEquals(line, level, logLevel(line)) }
+    }
+
+    @Test fun `quiet levels and passing mentions of errors stay plain`() {
+        listOf(
+            "2024-12-10 09:00:00 INFO Retrying after ERROR from upstream",
+            "{\"level\":30,\"msg\":\"error count reset\"}",
+            "level=debug msg=\"warning suppressed\"",
+            "Finished with 0 errors",
+            "GET /error 200",
+            "ERRORS is not a level",
+            "Listening on port 8080",
+            "",
+        ).forEach { assertNull(it, logLevel(it)) }
+    }
+
+    @Test fun `only looks for a level near the start of a long line`() {
+        assertNull(logLevel("x".repeat(400) + " ERROR"))
+    }
+
+    @Test fun `finds the timestamp at the start of a line`() {
+        mapOf(
+            "2024-12-10T09:00:00.123Z ERROR x" to "2024-12-10T09:00:00.123Z",
+            "2024-12-10 09:00:00,123 - app - INFO - x" to "2024-12-10 09:00:00,123",
+            "2024/12/10 09:00:00 [error] x" to "2024/12/10 09:00:00",
+            "[2024-12-10 09:00:00 +0000] [1] [INFO] x" to "[2024-12-10 09:00:00 +0000]",
+            "Dec 10 09:00:00 host sshd[1]: x" to "Dec 10 09:00:00",
+            "09:00:00.123 x" to "09:00:00.123",
+            "2024-12-10 x" to "2024-12-10",
+        ).forEach { (line, stamp) -> assertEquals(line, stamp.length, timestampLength(line)) }
+    }
+
+    @Test fun `no timestamp unless the line starts with one`() {
+        listOf("ERROR 2024-12-10 09:00:00 x", "12345678 x", "2024-12-10Tx", "1:2:3", "Listening on 0.0.0.0:80", "")
+            .forEach { assertEquals(it, 0, timestampLength(it)) }
     }
 
     @Test fun `finds every match without overlapping`() {

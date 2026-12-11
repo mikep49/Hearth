@@ -3,7 +3,10 @@ package dev.hearth.casaos.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -26,6 +29,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import kotlinx.serialization.json.JsonArray
 import java.io.IOException
 import java.io.InputStream
@@ -363,6 +368,69 @@ class CasaClient(
             put("item", JsonArray(paths.map { p -> buildJsonObject { put("from", p) } }))
         }
         execute(http, request("v1", "batch", "task").post(body.toString().toRequestBody(jsonType)).build())
+    }
+
+    /**
+     * Reports on the server's copies and moves, as the dashboard follows them: each list is every operation
+     * queued or running, sent every 3 seconds while there are any. [opened] is called once the server is
+     * listening, so an operation asked for after that is sure to be reported. Ends with [CasaException.Network]
+     * when the connection can't be made or drops.
+     */
+    fun fileOperations(opened: () -> Unit = {}): Flow<List<ServerOperation>> = callbackFlow {
+        val url = urlOf("v2", "message_bus", "event", "casaos") { addQueryParameter("names", FILE_OPERATE_EVENT) }
+        val socket = events.newWebSocket(
+            Request.Builder().url(url).build(),
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) = opened()
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    parseFileOperations(text)?.let { trySend(it) }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    close(CasaException.Network("The server stopped reporting progress"))
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    val why = when {
+                        response?.code == 401 -> "Session expired. Please sign in again."
+                        response != null -> "The server can't report progress (${response.code})"
+                        t is IOException -> friendly(t)
+                        else -> t.message ?: "Network error"
+                    }
+                    close(CasaException.Network(why, t))
+                }
+            },
+        )
+        awaitClose { socket.cancel() }
+    }
+
+    /**
+     * For the event socket, which can be quiet for a long time between reports. The server pings now and then
+     * but never answers a ping, so the phone sends none.
+     */
+    private val events: OkHttpClient by lazy { http.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
+
+    /**
+     * Replaces the contents of an existing text file, as the dashboard's editor saves. The content goes as a JSON
+     * string, so only text survives the trip. CasaOS writes over the file in place, keeping its permissions;
+     * ReCasaOS writes a new file and swaps it in.
+     */
+    suspend fun writeText(path: String, content: String) {
+        val body = buildJsonObject { put("path", path); put("content", content) }.toString().toRequestBody(jsonType)
+        execute(http, request("v1", "file").put(body).build())
+    }
+
+    /** The size of everything in a folder, in bytes. The server adds it up as it's asked, which takes a while for a big folder. */
+    suspend fun folderSize(path: String): Long {
+        val data = get(urlOf("v1", "folder", "size") { addQueryParameter("path", path) })
+        return (data as? JsonPrimitive)?.content?.toLongOrNull() ?: throw CasaException.Parse("Unexpected response from server")
+    }
+
+    /** How many items are directly in a folder, hidden ones included. */
+    suspend fun folderCount(path: String): Int {
+        val data = get(urlOf("v1", "folder", "count") { addQueryParameter("path", path) })
+        return (data as? JsonPrimitive)?.content?.toIntOrNull() ?: throw CasaException.Parse("Unexpected response from server")
     }
 
     /**

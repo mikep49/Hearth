@@ -196,6 +196,36 @@ class PrefsStore(context: Context) {
         }
     }
 
+    private fun savedPlaces(key: String): Map<String, List<String>> =
+        prefs.all.keys.filter { it.startsWith("$key/") }.associate { it.substringAfter('/') to paths(prefs.getString(it, null)) }
+
+    private val _places = MutableStateFlow(
+        (savedPlaces(KEY_PINNED_FOLDERS).keys + savedPlaces(KEY_RECENT_FOLDERS).keys).associateWith { server ->
+            Places(
+                pinned = paths(prefs.getString("$KEY_PINNED_FOLDERS/$server", null)),
+                recent = paths(prefs.getString("$KEY_RECENT_FOLDERS/$server", null)),
+            )
+        },
+    )
+
+    /** The folders pinned and lately opened in Files, by server id. Folders differ from server to server, so each keeps its own. */
+    val places: StateFlow<Map<String, Places>> = _places.asStateFlow()
+
+    /** Changes [server]'s places to what [change] makes of them. */
+    fun updatePlaces(server: String, change: (Places) -> Places) {
+        val before = _places.value[server] ?: Places()
+        val after = change(before)
+        if (after == before) return
+        val edit = prefs.edit()
+        fun put(key: String, list: List<String>) {
+            if (list.isEmpty()) edit.remove("$key/$server") else edit.putString("$key/$server", savedPaths(list))
+        }
+        if (after.pinned != before.pinned) put(KEY_PINNED_FOLDERS, after.pinned)
+        if (after.recent != before.recent) put(KEY_RECENT_FOLDERS, after.recent)
+        edit.apply()
+        _places.value = if (after == Places()) _places.value - server else _places.value + (server to after)
+    }
+
     /** The terminal's text size in sp, as last set by pinching or from its menu. Read once when a terminal opens. */
     var terminalFontSp: Float
         get() = prefs.getFloat(KEY_TERMINAL_FONT, DEFAULT_TERMINAL_FONT_SP)
@@ -213,6 +243,8 @@ class PrefsStore(context: Context) {
     companion object {
         private const val KEY_NICKNAME = "nickname"
         private const val KEY_SHARE_FOLDER = "share_folder"
+        private const val KEY_PINNED_FOLDERS = "pinned_folders"
+        private const val KEY_RECENT_FOLDERS = "recent_folders"
         const val DEFAULT_TERMINAL_FONT_SP = 12f
         private const val KEY_TERMINAL_FONT = "terminal_font_sp"
         private const val KEY_HOME_WIDGETS = "home_widgets"

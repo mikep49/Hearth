@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +45,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -75,6 +77,7 @@ import coil3.compose.AsyncImage
 import dev.hearth.casaos.data.FileEntry
 import dev.hearth.casaos.data.PreviewKind
 import dev.hearth.casaos.data.Transfer
+import dev.hearth.casaos.data.canEdit
 import dev.hearth.casaos.data.previewKind
 import dev.hearth.casaos.ui.components.formatBytes
 import kotlinx.coroutines.Job
@@ -103,6 +106,7 @@ fun FilePreview(
     val dark = kind != PreviewKind.Text
     val bg = if (dark) Color.Black else MaterialTheme.colorScheme.background
     val fg = if (dark) Color.White else MaterialTheme.colorScheme.onSurface
+    var editing by remember(shown.path) { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onClose,
@@ -127,6 +131,9 @@ fun FilePreview(
                         },
                         actions = {
                             val idle = transfer == null
+                            if (kind == PreviewKind.Text && canEdit(shown)) {
+                                IconButton(onClick = { editing = true }) { Icon(Icons.Rounded.Edit, "Edit", tint = fg) }
+                            }
                             IconButton(onClick = { viewModel.openWith(shown, share = true) }, enabled = idle) { Icon(Icons.Rounded.Share, "Share", tint = fg) }
                             IconButton(onClick = { viewModel.openWith(shown, share = false) }, enabled = idle) {
                                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, "Open with", tint = fg)
@@ -160,6 +167,7 @@ fun FilePreview(
             }
         }
     }
+    if (editing) TextEditor(shown, viewModel, onClose = { editing = false })
 }
 
 /**
@@ -254,7 +262,9 @@ private fun ImagePreview(url: String, name: String, showing: Boolean = true) {
 
 @Composable
 private fun TextPreview(entry: FileEntry, viewModel: FilesViewModel) {
-    val result by produceState<Result<String>?>(null, entry.path) { value = viewModel.readText(entry) }
+    // Read again after an edit is saved.
+    val saves by viewModel.saves.collectAsState()
+    val result by produceState<Result<String>?>(null, entry.path, saves) { value = viewModel.readText(entry) }
     val r = result
     when {
         r == null -> CircularProgressIndicator()

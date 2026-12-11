@@ -508,7 +508,8 @@ private fun MainShell(
                                 initializer {
                                     FilesViewModel(
                                         client, container.downloader(client), container.phoneFiles(client), container.prefs,
-                                        container.transfers, inFront = container::inFront, thumbnailDownload = container.thumbnailDownload,
+                                        container.transfers, server = session.id, inFront = container::inFront,
+                                        thumbnailDownload = container.thumbnailDownload,
                                         folderChanges = container.folderChanges.filter { it.server == session.id }.map { it.dir },
                                     )
                                 }

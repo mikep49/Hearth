@@ -23,6 +23,7 @@ import dev.hearth.casaos.data.LanServerFinder
 import dev.hearth.casaos.data.Launcher
 import dev.hearth.casaos.data.MeteredNetwork
 import dev.hearth.casaos.data.PhoneFiles
+import dev.hearth.casaos.data.Places
 import dev.hearth.casaos.data.PhoneTailscaleReader
 import dev.hearth.casaos.data.PrefsStore
 import dev.hearth.casaos.data.SavedUploads
@@ -178,6 +179,7 @@ class AppContainer(private val app: Application) {
                     prefs.setOwnHomeLayout(it.id, false)
                     prefs.setAppShortcuts(it.id, null)
                     prefs.setShareFolder(it.id, null)
+                    prefs.updatePlaces(it.id) { Places() }
                 }
                 fun List<ServerProfile>.signedIn(id: String) = any { it.id == id && it.signedIn }
                 val ended = prev.filter { it.signedIn && !now.signedIn(it.id) }

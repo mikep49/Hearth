@@ -15,8 +15,8 @@ android {
         applicationId = "dev.hearth.casaos"
         minSdk = 29
         targetSdk = 36
-        versionCode = 22
-        versionName = "2.3.0"
+        versionCode = 23
+        versionName = "2.4.0"
     }
 
     // The release key lives outside the repo. Point the "hearth.signing" Gradle property

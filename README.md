@@ -17,7 +17,7 @@
 
 ## Install
 
-Download the latest APK from [Releases](../../releases/latest) and open it on your phone. Hearth needs Android 10 or later.
+Download the latest APK from [Releases](../../releases/latest) and open it on your phone. Hearth needs Android 10 or later and a server running CasaOS or ReCasaOS. The Terminal, Task manager and Tailscale page sign in over SSH, which most CasaOS installs already have.
 
 To get updates as they come out, add Hearth to [Obtainium](https://obtainium.imranr.dev): tap the badge above on your phone, or add `https://github.com/mikep49/Hearth` in Obtainium yourself.
 
@@ -27,14 +27,14 @@ Sign in with your server's address (for example `192.168.1.20` or `casaos.local`
 
 | | |
 | --- | --- |
-| **Home** | Live CPU, temperature, memory, network and storage, arranged and sized the way you like, with every drive's health, a Task manager showing what each app uses and shortcuts to the apps you pick |
-| **Apps** | Start, stop, restart and update apps, change their settings or version, and read their logs live |
+| **Home** | Live CPU, temperature, memory, network and storage, laid out the way you like, with drive health, a Task manager and shortcuts to your apps |
+| **Apps** | Start, stop, restart and update apps, change their settings or version, and read their logs live, with errors and warnings highlighted |
 | **App Store** | Browse and install apps from your server's stores |
-| **Files** | Browse, preview, upload, download, share and search everything on the server, as a list, as thumbnails or as a photo gallery. Pin folders, edit small text files, and follow copies and moves as they go. Optionally, your servers in Android's Files app too |
+| **Files** | Browse, preview, upload, download, share and search, as a list, thumbnails or a photo gallery. Pin folders, edit text files and follow copies as they run. On ReCasaOS, deleted files go to the trash with Undo. Optionally, your servers in Android's Files app |
 | **Share to Hearth** | Share photos, videos, files or text from any app to a server folder you pick |
 | **Terminal** | An SSH shell with password or key sign-in, several sessions at once, saved one-tap commands, copy and paste, extra keys and a one-tap server update |
 | **Servers** | Save several servers and switch between them |
-| **Tailscale** | See whether you reach the server through Tailscale, with the server's Tailscale address and the other devices on your tailnet |
+| **Tailscale** | See whether you reach the server through Tailscale, directly or relayed, and the other devices on your tailnet |
 | **Alerts** | Optional notifications when a server goes offline, storage is nearly full, an app stops or an update is out |
 | **Lock** | Optional fingerprint, face or PIN lock, for all of Hearth or just the terminal and apps |
 | **Widget** | Your server's stats on the home screen |
@@ -48,7 +48,7 @@ Sign in with your server's address (for example `192.168.1.20` or `casaos.local`
 
 CasaOS uses plain HTTP by default, so your password isn't encrypted on the network. Use Hearth on your home network, or connect through a VPN such as Tailscale or WireGuard when you're away. ReCasaOS also serves HTTPS, but with a certificate it makes itself, which Android doesn't trust: use its `http://` address in Hearth, or give it a certificate from a trusted authority.
 
-Your logins are stored encrypted on the phone and left out of backups, and the terminal uses SSH, which is always encrypted.
+Your logins are stored encrypted on the phone and left out of backups, and the terminal uses SSH, which is always encrypted. Hearth has no ads, no analytics and no account of its own.
 
 ## Build it yourself
 
@@ -61,6 +61,8 @@ Open the project in Android Studio and press **Run**, or from the command line:
 ## Learn more
 
 [How Hearth works](docs/how-it-works.md) explains each feature in detail, the CasaOS API calls Hearth makes and what's different on ReCasaOS, its security measures, and how to build and test it.
+
+Found a bug or have an idea? [Open an issue](../../issues).
 
 Hearth is an unofficial app and isn't affiliated with CasaOS, IceWhale or ReCasaOS.
 

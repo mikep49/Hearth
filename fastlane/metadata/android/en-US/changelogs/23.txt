@@ -1,0 +1,8 @@
+• Share photos, files or text from any app to a server folder
+• Long-press shortcuts and a Quick Settings tile with CPU load
+• Files: pin folders, edit text files, file details, copy progress
+• ReCasaOS: deletes go to the trash, with Undo
+• Terminal: one-tap snippets and up to 5 sessions
+• Tailscale sheet on Home; app logs highlight errors
+• Faster startup, smaller app, idle drives can spin down
+• Fixed large folders stopping at 2,000 items

@@ -104,7 +104,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termux.terminal.KeyHandler
-import dev.hearth.casaos.data.Snippet
 import dev.hearth.casaos.data.SshKey
 import dev.hearth.casaos.data.SshKeys
 import dev.hearth.casaos.ui.components.CardPadding
@@ -142,9 +141,10 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
     val live = state.ended == null
     val snippets by viewModel.snippets.collectAsStateWithLifecycle()
     val showSnippets by viewModel.showSnippets.collectAsStateWithLifecycle()
-    // The snippet open in its dialog to change, and whether the dialog for a new one is open.
-    var editingSnippet by remember { mutableStateOf<Snippet?>(null) }
-    var addingSnippet by remember { mutableStateOf(false) }
+    // The id of the snippet open in its dialog to change, and whether the dialog for a new one is open. Saved, so
+    // a dialog that's being filled in stays open when the phone is turned.
+    var editingSnippetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var addingSnippet by rememberSaveable { mutableStateOf(false) }
     val tabbed = state.sessions.size > 1
     val addingSession = state.connecting && state.reconnecting == null
     val paste = { readClipboard(context)?.let(viewModel::paste) ?: Unit }
@@ -315,7 +315,7 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
                     // Typed but not run: the keyboard comes up to finish it.
                     if (!snippet.run) inputView.showKeyboard()
                 },
-                onEdit = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); editingSnippet = it },
+                onEdit = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); editingSnippetId = it.id },
                 onAdd = { addingSnippet = true },
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
             )
@@ -339,14 +339,14 @@ private fun SessionView(viewModel: TerminalViewModel, state: TerminalUiState) {
             onDismiss = { addingSnippet = false },
         )
     }
-    editingSnippet?.let { editing ->
+    snippets.firstOrNull { it.id == editingSnippetId }?.let { editing ->
         // Read from the list each time, so moving it updates which arrows are enabled.
         val at = snippets.indexOfFirst { it.id == editing.id }
         SnippetDialog(
             editing = editing,
-            onSave = { viewModel.saveSnippet(it); editingSnippet = null },
-            onDismiss = { editingSnippet = null },
-            onDelete = { viewModel.deleteSnippet(editing.id); editingSnippet = null },
+            onSave = { viewModel.saveSnippet(it); editingSnippetId = null },
+            onDismiss = { editingSnippetId = null },
+            onDelete = { viewModel.deleteSnippet(editing.id); editingSnippetId = null },
             onMove = { by -> viewModel.moveSnippet(editing.id, by) },
             canMove = (at > 0) to (at in 0 until snippets.lastIndex),
         )

@@ -172,7 +172,9 @@ import dev.hearth.casaos.data.OperationTracker
 import dev.hearth.casaos.data.Places
 import dev.hearth.casaos.data.ServerOperation
 import dev.hearth.casaos.data.editableText
+import dev.hearth.casaos.data.folderName
 import dev.hearth.casaos.data.moved
+import dev.hearth.casaos.data.parentOf
 import dev.hearth.casaos.data.visited
 import dev.hearth.casaos.data.withoutWithin
 import androidx.compose.material.icons.rounded.Info
@@ -259,9 +261,7 @@ data class FilesState(
 }
 
 private fun join(dir: String, name: String) = dir.trimEnd('/') + "/" + name
-private fun parentOf(path: String) = path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }
 private fun plural(n: Int, one: String, many: String = one + "s") = if (n == 1) "1 $one" else "$n $many"
-private fun folderName(path: String) = path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }
 
 /** Null when [name] can be used for a file or folder, else why not. */
 private fun nameProblem(name: String): String? = when {
@@ -838,7 +838,7 @@ class FilesViewModel(
     val saves: StateFlow<Int> = _saves.asStateFlow()
 
     /** The whole of a small text file, to edit; fails with a reason to show when it can't be edited. */
-    suspend fun readForEditing(entry: FileEntry): Result<EditableText> = try {
+    private suspend fun readForEditing(entry: FileEntry): Result<EditableText> = try {
         val bytes = client.readStart(entry.path, EDIT_MAX_BYTES + 1)
         if (bytes.size > EDIT_MAX_BYTES) throw NotEditable("This file is too big to edit in Hearth")
         Result.success(withContext(Dispatchers.Default) { editableText(bytes) })
@@ -846,6 +846,20 @@ class FilesViewModel(
         Result.failure(e)
     } catch (e: NotEditable) {
         Result.failure(e)
+    }
+
+    /** The file open in the text editor, if any. Kept here, which turning the phone doesn't rebuild, so the edits stay. */
+    private var draft: TextDraft? = null
+
+    /** The editor's draft of [entry]: the one already open, or a new one from the file as it is on the server. */
+    suspend fun openDraft(entry: FileEntry): Result<TextDraft> {
+        draft?.takeIf { it.path == entry.path }?.let { return Result.success(it) }
+        return readForEditing(entry).map { TextDraft(entry.path, it) }.onSuccess { draft = it }
+    }
+
+    /** The editor closed: saved, discarded or left. */
+    fun closeDraft() {
+        draft = null
     }
 
     /**
@@ -894,6 +908,12 @@ sealed interface SaveOutcome {
 }
 
 data class FolderDetails(val size: Long, val items: Int)
+
+/** A text file being edited: [original] is what it held when opened, for the check before saving, and [text] what's typed. */
+class TextDraft(val path: String, val original: EditableText) {
+    var text by mutableStateOf(original.text)
+    val changed: Boolean get() = text != original.text
+}
 
 /** How long a paste waits for the server's progress reports to start listening before going ahead without them. */
 private const val LISTEN_WAIT_MS = 5_000L

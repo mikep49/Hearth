@@ -1,6 +1,7 @@
 package dev.hearth.casaos.ui.files
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -25,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import dev.hearth.casaos.data.EditableText
 import dev.hearth.casaos.data.FileEntry
 import kotlinx.coroutines.launch
 
@@ -57,23 +58,33 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TextEditor(entry: FileEntry, viewModel: FilesViewModel, onClose: () -> Unit) {
-    val loaded by produceState<Result<EditableText>?>(null, entry.path) { value = viewModel.readForEditing(entry) }
-    val original = loaded?.getOrNull()
-    var text by remember(original) { mutableStateOf(original?.text.orEmpty()) }
-    val changed = original != null && text != original.text
+    val loaded by produceState<Result<TextDraft>?>(null, entry.path) { value = viewModel.openDraft(entry) }
+    val draft = loaded?.getOrNull()
+    val changed = draft?.changed == true
     var saving by remember { mutableStateOf(false) }
     var askDiscard by remember { mutableStateOf(false) }
     var conflict by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    // Left for good, the draft goes. Turning the phone only builds the screen again, and the draft stays for it.
+    val activity = LocalActivity.current
+    DisposableEffect(viewModel) {
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.closeDraft() }
+    }
+
+    fun close() {
+        viewModel.closeDraft()
+        onClose()
+    }
+
     fun save(overwrite: Boolean) {
-        val from = original ?: return
+        val d = draft ?: return
         saving = true
         error = null
         scope.launch {
-            when (val outcome = viewModel.saveText(entry, from, text, overwrite)) {
-                SaveOutcome.Saved -> onClose()
+            when (val outcome = viewModel.saveText(entry, d.original, d.text, overwrite)) {
+                SaveOutcome.Saved -> close()
                 SaveOutcome.ChangedOnServer -> conflict = true
                 is SaveOutcome.Failed -> error = "Couldn't save: ${outcome.message}"
             }
@@ -81,7 +92,7 @@ internal fun TextEditor(entry: FileEntry, viewModel: FilesViewModel, onClose: ()
         }
     }
 
-    fun leave() = if (changed) askDiscard = true else onClose()
+    fun leave() = if (changed) askDiscard = true else close()
 
     Dialog(
         onDismissRequest = ::leave,
@@ -130,14 +141,14 @@ internal fun TextEditor(entry: FileEntry, viewModel: FilesViewModel, onClose: ()
                             textAlign = TextAlign.Center,
                         )
                     }
-                    else -> {
+                    draft != null -> {
                         val focus = remember { FocusRequester() }
                         LaunchedEffect(Unit) { focus.requestFocus() }
                         // Monospace and unwrapped lines would need sideways scrolling; wrapped lines keep every
                         // character in reach of the cursor on a phone.
                         BasicTextField(
-                            value = text,
-                            onValueChange = { text = it },
+                            value = draft.text,
+                            onValueChange = { draft.text = it },
                             enabled = !saving,
                             textStyle = TextStyle(
                                 fontFamily = FontFamily.Monospace,
@@ -161,7 +172,7 @@ internal fun TextEditor(entry: FileEntry, viewModel: FilesViewModel, onClose: ()
             onDismissRequest = { askDiscard = false },
             title = { Text("Discard your changes?") },
             text = { Text("${entry.name} on the server stays as it was.") },
-            confirmButton = { TextButton(onClick = { askDiscard = false; onClose() }) { Text("Discard", color = MaterialTheme.colorScheme.error) } },
+            confirmButton = { TextButton(onClick = { askDiscard = false; close() }) { Text("Discard", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { askDiscard = false }) { Text("Keep editing") } },
         )
     }

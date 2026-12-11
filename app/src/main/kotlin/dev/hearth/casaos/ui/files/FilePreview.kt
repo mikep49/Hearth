@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,7 +107,8 @@ fun FilePreview(
     val dark = kind != PreviewKind.Text
     val bg = if (dark) Color.Black else MaterialTheme.colorScheme.background
     val fg = if (dark) Color.White else MaterialTheme.colorScheme.onSurface
-    var editing by remember(shown.path) { mutableStateOf(false) }
+    // Saved, so the editor is still open after the phone is turned.
+    var editing by rememberSaveable(shown.path) { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onClose,

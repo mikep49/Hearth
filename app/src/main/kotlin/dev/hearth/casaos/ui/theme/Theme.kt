@@ -193,7 +193,12 @@ private val LightHearth = HearthColors(
     download = Color(0xFF0F766E), upload = Color(0xFFB45309),
 )
 
-/** Google Sans Flex. One variable font file, set to each weight the app uses. */
+/**
+ * Google Sans Flex. One variable font file, set to each weight the app uses. The file is trimmed to what the app
+ * draws with, a seventh of the full font's size: weight 300 to 700 and optical size, with width, roundness and
+ * slant fixed at their defaults. Made with fontTools:
+ * `fonttools varLib.instancer GoogleSansFlex.ttf wdth=100 ROND=0 slnt=0 wght=300:400:700`.
+ */
 @OptIn(ExperimentalTextApi::class)
 private val GoogleSansFlex = FontFamily(
     listOf(FontWeight.Light, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map {

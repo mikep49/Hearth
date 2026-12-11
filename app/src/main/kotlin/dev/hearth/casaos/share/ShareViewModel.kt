@@ -12,6 +12,8 @@ import dev.hearth.casaos.data.SharedFile
 import dev.hearth.casaos.data.SharedFiles
 import dev.hearth.casaos.data.Transfers
 import dev.hearth.casaos.data.arranged
+import dev.hearth.casaos.data.folderName
+import dev.hearth.casaos.data.parentOf
 import dev.hearth.casaos.data.uploadNames
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -50,8 +52,6 @@ data class ShareState(
 }
 
 private fun join(dir: String, name: String) = dir.trimEnd('/') + "/" + name
-private fun parentOf(path: String) = path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }
-internal fun folderName(path: String) = path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }
 private fun plural(n: Int, one: String) = if (n == 1) "1 $one" else "$n ${one}s"
 
 /**

@@ -387,6 +387,12 @@ class CasaClient(
                     parseFileOperations(text)?.let { trySend(it) }
                 }
 
+                // The server is closing: answer, or OkHttp holds the socket open and onClosed never comes.
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                    close(CasaException.Network("The server stopped reporting progress"))
+                }
+
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     close(CasaException.Network("The server stopped reporting progress"))
                 }

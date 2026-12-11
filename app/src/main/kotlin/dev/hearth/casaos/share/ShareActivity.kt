@@ -69,6 +69,7 @@ import dev.hearth.casaos.HearthApp
 import dev.hearth.casaos.MainActivity
 import dev.hearth.casaos.data.ServerProfile
 import dev.hearth.casaos.data.ShareInput
+import dev.hearth.casaos.data.folderName
 import dev.hearth.casaos.data.shareSummary
 import dev.hearth.casaos.ui.components.Chevron
 import dev.hearth.casaos.ui.components.ClearOfCutout

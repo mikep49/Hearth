@@ -1,7 +1,5 @@
 package dev.hearth.casaos.ui.files
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,9 +31,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.hearth.casaos.data.FileEntry
+import dev.hearth.casaos.data.folderName
 import dev.hearth.casaos.data.mimeTypeOf
 import dev.hearth.casaos.ui.components.IconTile
 import dev.hearth.casaos.ui.components.formatBytes
+import dev.hearth.casaos.ui.settings.copyToClipboard
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -99,7 +99,7 @@ internal fun FileDetailsSheet(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(
-                    onClick = { context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(entry.name, entry.path)) },
+                    onClick = { copyToClipboard(context, entry.name, entry.path) },
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Rounded.ContentCopy, null, Modifier.size(18.dp))
@@ -107,7 +107,7 @@ internal fun FileDetailsSheet(
                 }
                 if (onOpenLocation != null) FilledTonalButton(onClick = onOpenLocation, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.FolderOpen, null, Modifier.size(18.dp))
-                    Text("Open ${location.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }}", Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Open ${folderName(location)}", Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

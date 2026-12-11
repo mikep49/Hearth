@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.hearth.casaos.data.Places
+import dev.hearth.casaos.data.folderName
 import dev.hearth.casaos.ui.components.GroupFootnote
 import dev.hearth.casaos.ui.components.ListRow
 import dev.hearth.casaos.ui.components.SectionHeader
@@ -61,7 +62,7 @@ internal fun PlacesSheet(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 ) {
                     Icon(if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin, null, Modifier.padding(end = 8.dp))
-                    Text(if (pinned) "Unpin ${displayName(current)}" else "Pin ${displayName(current)}", maxLines = 1)
+                    Text(if (pinned) "Unpin ${folderName(current)}" else "Pin ${folderName(current)}", maxLines = 1)
                 }
             }
 
@@ -71,7 +72,7 @@ internal fun PlacesSheet(
             }
             places.pinned.forEachIndexed { i, path ->
                 PlaceRow(path, groupShape(i, places.pinned.size), onClick = { onOpen(path) }) {
-                    IconButton(onClick = { onPin(path, false) }) { Icon(Icons.Rounded.PushPin, "Unpin ${displayName(path)}", tint = MaterialTheme.colorScheme.primary) }
+                    IconButton(onClick = { onPin(path, false) }) { Icon(Icons.Rounded.PushPin, "Unpin ${folderName(path)}", tint = MaterialTheme.colorScheme.primary) }
                 }
             }
 
@@ -98,7 +99,7 @@ private fun PlaceRow(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     ListRow(
-        displayName(path),
+        folderName(path),
         subtitle = placeLocation(path),
         icon = if (icon) Icons.Rounded.History else Icons.Rounded.Folder,
         shape = shape,
@@ -106,8 +107,6 @@ private fun PlaceRow(
         trailing = trailing,
     )
 }
-
-private fun displayName(path: String) = path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }
 
 /** Where a folder is, from the top of Files: "in Media/Movies", or the whole path when it's outside /DATA. */
 private fun placeLocation(path: String): String {

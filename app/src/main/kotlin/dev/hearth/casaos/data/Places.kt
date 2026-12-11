@@ -14,6 +14,12 @@ const val RECENT_FOLDERS_MAX = 8
 fun List<String>.visited(path: String, max: Int = RECENT_FOLDERS_MAX): List<String> =
     (listOf(path) + filterNot { it == path }).take(max)
 
+/** The folder [path] is in; "/" for one at the top. */
+fun parentOf(path: String): String = path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }
+
+/** The last part of [path], as Files names a folder; "/" for the top. */
+fun folderName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }
+
 /** Whether [path] is [folder] or inside it. */
 fun isWithin(path: String, folder: String): Boolean {
     val f = folder.trimEnd('/')

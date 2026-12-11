@@ -231,6 +231,26 @@ class PrefsStore(context: Context) {
         get() = prefs.getFloat(KEY_TERMINAL_FONT, DEFAULT_TERMINAL_FONT_SP)
         set(value) = prefs.edit().putFloat(KEY_TERMINAL_FONT, value).apply()
 
+    private val _snippets = MutableStateFlow(snippets(prefs.getString(KEY_SNIPPETS, null)))
+
+    /** The terminal's saved commands, in the order they're shown. The same for every server. */
+    val terminalSnippets: StateFlow<List<Snippet>> = _snippets.asStateFlow()
+
+    fun setTerminalSnippets(value: List<Snippet>) {
+        prefs.edit().putString(KEY_SNIPPETS, savedSnippets(value)).apply()
+        _snippets.value = value
+    }
+
+    private val _showSnippets = MutableStateFlow(prefs.getBoolean(KEY_SHOW_SNIPPETS, true))
+
+    /** Whether the terminal shows its row of snippets above the extra keys. */
+    val showTerminalSnippets: StateFlow<Boolean> = _showSnippets.asStateFlow()
+
+    fun setShowTerminalSnippets(value: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_SNIPPETS, value).apply()
+        _showSnippets.value = value
+    }
+
     /** The folder on [server] that files shared with Hearth last went to, where the next share starts. */
     fun shareFolder(server: String): String? = prefs.getString("$KEY_SHARE_FOLDER/$server", null)
 
@@ -247,6 +267,8 @@ class PrefsStore(context: Context) {
         private const val KEY_RECENT_FOLDERS = "recent_folders"
         const val DEFAULT_TERMINAL_FONT_SP = 12f
         private const val KEY_TERMINAL_FONT = "terminal_font_sp"
+        private const val KEY_SNIPPETS = "terminal_snippets"
+        private const val KEY_SHOW_SNIPPETS = "terminal_show_snippets"
         private const val KEY_HOME_WIDGETS = "home_widgets"
         private const val KEY_HOME_HIDDEN = "home_widgets_hidden"
         private const val KEY_HOME_SIZES = "home_widget_sizes"

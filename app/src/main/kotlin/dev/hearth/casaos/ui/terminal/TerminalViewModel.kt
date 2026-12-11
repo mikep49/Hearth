@@ -16,6 +16,7 @@ import com.termux.terminal.TerminalSessionClient
 import dev.hearth.casaos.data.HostKeyInfo
 import dev.hearth.casaos.data.PrefsStore
 import dev.hearth.casaos.data.Session
+import dev.hearth.casaos.data.Snippet
 import dev.hearth.casaos.data.SshAuth
 import dev.hearth.casaos.data.SshException
 import dev.hearth.casaos.data.SshKey
@@ -24,6 +25,8 @@ import dev.hearth.casaos.data.SshKeys
 import dev.hearth.casaos.data.SshProfile
 import dev.hearth.casaos.data.SshProfileStore
 import dev.hearth.casaos.data.SshShell
+import dev.hearth.casaos.data.moving
+import dev.hearth.casaos.data.saving
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -67,20 +70,39 @@ data class HostKeyPrompt(val key: HostKeyInfo, val changed: Boolean)
 /** The dialog for bringing in a key made elsewhere. */
 data class KeyImport(val busy: Boolean = false, val error: String? = null)
 
+/**
+ * One shell the terminal holds, shown as a tab when there's more than one. [number] is what its tab says, the
+ * lowest not taken when it opened. [ended] says why its shell stopped, while its last screen stays visible.
+ * [activity] is set when it printed something while another session was shown.
+ */
+data class ShellSession(val number: Int, val ended: String? = null, val activity: Boolean = false)
+
 data class TerminalUiState(
     val form: SshForm,
     val connecting: Boolean = false,
+    /** While [connecting], the session being reconnected, or null for a new one. */
+    val reconnecting: Int? = null,
     val error: String? = null,
     val hostKeyPrompt: HostKeyPrompt? = null,
-    /** A shell is attached (or was, see [ended]): show the terminal instead of the form. */
-    val open: Boolean = false,
-    /** Why the shell stopped, while its last screen stays visible. */
-    val ended: String? = null,
+    /** The shells open (or ended but kept on screen), in tab order. */
+    val sessions: List<ShellSession> = emptyList(),
+    /** The [ShellSession.number] of the one shown. */
+    val current: Int? = null,
     /** Open while the user imports a key. */
     val keyImport: KeyImport? = null,
     /** A new key is being made. */
     val creatingKey: Boolean = false,
 ) {
+    /** A shell is attached (or was, see [ended]): show the terminal instead of the form. */
+    val open: Boolean get() = sessions.isNotEmpty()
+
+    /** Why the shown session's shell stopped, while its last screen stays visible. */
+    val ended: String? get() = sessions.firstOrNull { it.number == current }?.ended
+
+    /** Another session can be opened next to the ones open. */
+    val canAddSession: Boolean get() = open && sessions.size < MAX_SESSIONS && form.canSubmit
+
+
     /**
      * No shell is open and the form already has everything to sign in with. With Lock Terminal on, that's when
      * confirming it's the owner can stand in for the password: Connect asks, then signs in.
@@ -91,9 +113,15 @@ data class TerminalUiState(
 /** Updates the server's Ubuntu/Debian packages. `&&` so the upgrade only runs once the package lists refreshed. */
 const val SYSTEM_UPDATE_COMMAND = "sudo apt update && sudo apt upgrade -y"
 
+/** How many shells the terminal keeps open at once. Each is an SSH connection of its own. */
+const val MAX_SESSIONS = 5
+
+/** The number a new session's tab gets: the lowest one not [taken], so closing a tab frees its number. */
+fun nextSessionNumber(taken: Collection<Int>): Int = generateSequence(1) { it + 1 }.first { it !in taken }
+
 /**
- * Holds the SSH shell and the terminal emulator. It is scoped to the signed-in account, so the shell
- * keeps running while the user switches tabs. All emulator access happens on the main thread.
+ * Holds the SSH shells and their terminal emulators. It is scoped to the signed-in account, so the shells
+ * keep running while the user switches tabs. All emulator access happens on the main thread.
  */
 class TerminalViewModel(
     private val profiles: SshProfileStore,
@@ -106,29 +134,58 @@ class TerminalViewModel(
     private val _state = MutableStateFlow(TerminalUiState(form = profiles.load(server).toForm()))
     val state: StateFlow<TerminalUiState> = _state.asStateFlow()
 
-    var emulator by mutableStateOf<TerminalEmulator?>(null)
-        private set
+    /** One shell and what's on its screen. */
+    private class Tab(val number: Int) {
+        var shell: SshShell? = null
+        var outgoing: Channel<ByteArray>? = null
+        var ioJob: Job? = null
+        var emulator by mutableStateOf<TerminalEmulator?>(null)
+        var revision by mutableIntStateOf(0)
+        var topRow by mutableIntStateOf(0)
+        var selection by mutableStateOf<TerminalSelection?>(null)
+    }
+
+    /** In tab order. */
+    private val tabs = mutableListOf<Tab>()
+
+    /** The session on screen; everything below reads and acts on it. */
+    private var shown by mutableStateOf<Tab?>(null)
+
+    /** The shown session's [ShellSession.number], or null with none open. */
+    val shownSession: Int? get() = shown?.number
+
+    val emulator: TerminalEmulator? get() = shown?.emulator
 
     /** Bumped whenever the screen content changes; read during drawing so only the canvas redraws. */
-    var revision by mutableIntStateOf(0)
-        private set
+    val revision: Int get() = shown?.revision ?: 0
 
     /** 0 shows the live screen; negative values scroll back into history. */
-    var topRow by mutableIntStateOf(0)
-        private set
+    var topRow: Int
+        get() = shown?.topRow ?: 0
+        private set(value) {
+            shown?.topRow = value
+        }
 
     /** The text picked out for copying, if any. */
-    var selection by mutableStateOf<TerminalSelection?>(null)
-        private set
+    var selection: TerminalSelection?
+        get() = shown?.selection
+        private set(value) {
+            shown?.selection = value
+        }
 
     /** The text size in sp. Kept between sessions. */
     var fontSp by mutableFloatStateOf(prefs.terminalFontSp.coerceIn(MIN_FONT_SP, MAX_FONT_SP))
         private set
 
-    private var shell: SshShell? = null
-    private var outgoing: Channel<ByteArray>? = null
+    /** The saved commands, the same for every server. */
+    val snippets: StateFlow<List<Snippet>> = prefs.terminalSnippets
+    val showSnippets: StateFlow<Boolean> = prefs.showTerminalSnippets
+
+    private val outgoing: Channel<ByteArray>? get() = shown?.outgoing
     private var connectJob: Job? = null
-    private var ioJob: Job? = null
+
+    /** Tries the last connection again once the user trusts the server's key. */
+    private var retry: (() -> Unit)? = null
 
     private var columns = 80
     private var rows = 24
@@ -232,23 +289,37 @@ class TerminalViewModel(
 
     // region connection
 
+    /** Signs in from the form, or opens one more session next to the ones open. */
     fun connect() {
+        if (tabs.size < MAX_SESSIONS) openShell(replace = null)
+    }
+
+    /** Opens a new shell in the shown session, whose own has ended. */
+    fun reconnect() {
+        val tab = shown ?: return
+        if (tab.shell == null) openShell(replace = tab)
+    }
+
+    /** Signs in with what the form holds, into [replace] or, if null, a new session. */
+    private fun openShell(replace: Tab?) {
         val form = _state.value.form
         val port = form.portNumber ?: return
         val auth = form.auth ?: return
         if (!form.canSubmit || _state.value.connecting) return
-        _state.update { it.copy(connecting = true, error = null) }
+        _state.update { it.copy(connecting = true, reconnecting = replace?.number, error = null) }
         connectJob = viewModelScope.launch {
             val opened = try {
                 SshShell.open(form.host.trim(), port, form.username.trim(), auth, profiles, columns, rows)
             } catch (e: SshException.UnknownHost) {
-                _state.update { it.copy(connecting = false, hostKeyPrompt = HostKeyPrompt(e.key, changed = false)) }
+                retry = { openShell(replace) }
+                _state.update { it.copy(connecting = false, reconnecting = null, hostKeyPrompt = HostKeyPrompt(e.key, changed = false)) }
                 return@launch
             } catch (e: SshException.HostKeyChanged) {
-                _state.update { it.copy(connecting = false, hostKeyPrompt = HostKeyPrompt(e.key, changed = true)) }
+                retry = { openShell(replace) }
+                _state.update { it.copy(connecting = false, reconnecting = null, hostKeyPrompt = HostKeyPrompt(e.key, changed = true)) }
                 return@launch
             } catch (e: SshException) {
-                _state.update { it.copy(connecting = false, error = e.message) }
+                _state.update { it.copy(connecting = false, reconnecting = null, error = e.message) }
                 return@launch
             }
             profiles.save(
@@ -263,7 +334,7 @@ class TerminalViewModel(
                 // Lets the Task manager and the Tailscale page sign in too until Hearth closes, even unremembered.
                 typedPassword = form.password.takeIf { form.method == SshMethod.Password && it.isNotEmpty() },
             )
-            attach(opened)
+            attach(replace ?: Tab(nextSessionNumber(tabs.map { it.number })), opened)
         }
     }
 
@@ -272,24 +343,30 @@ class TerminalViewModel(
         val prompt = _state.value.hostKeyPrompt ?: return
         profiles.trust(prompt.key.id, prompt.key.keyBase64)
         _state.update { it.copy(hostKeyPrompt = null) }
-        connect()
+        retry?.invoke()
+        retry = null
     }
 
-    fun dismissHostKey() = _state.update {
-        it.copy(hostKeyPrompt = null, error = if (it.hostKeyPrompt?.changed == true) "Not connected: the server's identity couldn't be confirmed" else null)
+    fun dismissHostKey() {
+        retry = null
+        _state.update {
+            it.copy(hostKeyPrompt = null, error = if (it.hostKeyPrompt?.changed == true) "Not connected: the server's identity couldn't be confirmed" else null)
+        }
     }
 
-    private fun attach(opened: SshShell) {
-        shell = opened
+    private fun attach(tab: Tab, opened: SshShell) {
+        tab.shell = opened
         val queue = Channel<ByteArray>(Channel.UNLIMITED)
-        outgoing = queue
+        tab.outgoing = queue
         val emu = TerminalEmulator(Output(queue), columns, rows, cellWidth, cellHeight, SCROLLBACK_ROWS, NoopClient)
-        emulator = emu
-        topRow = 0
-        selection = null
-        _state.update { it.copy(connecting = false, open = true, ended = null, error = null) }
+        tab.emulator = emu
+        tab.topRow = 0
+        tab.selection = null
+        if (tab !in tabs) tabs += tab
+        shown = tab
+        publishSessions { it.copy(connecting = false, reconnecting = null, error = null) }
 
-        ioJob = viewModelScope.launch {
+        tab.ioJob = viewModelScope.launch {
             val writer = launch(Dispatchers.IO) {
                 try {
                     for (bytes in queue) opened.write(bytes)
@@ -304,19 +381,37 @@ class TerminalViewModel(
                     val n = withContext(Dispatchers.IO) { opened.read(buffer) }
                     if (n < 0) break
                     emu.append(buffer, n)
-                    followOutput(emu)
-                    revision++
+                    followOutput(tab, emu)
+                    tab.revision++
+                    if (shown !== tab) markActivity(tab)
                 }
             } catch (_: IOException) {
                 reason = "Connection lost"
             }
             writer.cancel()
             withContext(Dispatchers.IO) { opened.close() }
-            if (shell === opened) {
-                shell = null
-                outgoing = null // typing into the ended session goes nowhere
-                _state.update { it.copy(ended = reason) }
+            if (tab.shell === opened) {
+                tab.shell = null
+                tab.outgoing = null // typing into the ended session goes nowhere
+                _state.update { s -> s.copy(sessions = s.sessions.map { if (it.number == tab.number) it.copy(ended = reason) else it }) }
             }
+        }
+    }
+
+    /** Puts [tabs] and [shown] in the state, keeping each session's ended reason and activity, along with [change]. */
+    private fun publishSessions(change: (TerminalUiState) -> TerminalUiState = { it }) = _state.update { s ->
+        val before = s.sessions.associateBy { it.number }
+        val sessions = tabs.map { tab ->
+            val was = before[tab.number] ?: ShellSession(tab.number)
+            // A live shell has nothing to report; the one shown has nothing unseen.
+            was.copy(ended = was.ended.takeIf { tab.shell == null }, activity = was.activity && tab !== shown)
+        }
+        change(s.copy(sessions = sessions, current = shown?.number))
+    }
+
+    private fun markActivity(tab: Tab) {
+        if (_state.value.sessions.any { it.number == tab.number && !it.activity }) {
+            _state.update { s -> s.copy(sessions = s.sessions.map { if (it.number == tab.number) it.copy(activity = true) else it }) }
         }
     }
 
@@ -324,34 +419,71 @@ class TerminalViewModel(
      * Keeps a scrolled-back view, and any selection, on the same lines while new output pushes the screen up.
      * With a selection the view stays put even on the live screen, so the text doesn't move under the finger.
      */
-    private fun followOutput(emu: TerminalEmulator) {
+    private fun followOutput(tab: Tab, emu: TerminalEmulator) {
         val scrolled = emu.scrollCounter
         emu.clearScrollCounter()
         if (scrolled == 0) return
         val oldest = -emu.screen.activeTranscriptRows
-        val picked = selection
-        if (picked != null) selection = picked.scrolledUp(scrolled, oldest)
-        if (topRow != 0 || selection != null) topRow = (topRow - scrolled).coerceIn(oldest, 0)
+        val picked = tab.selection
+        if (picked != null) tab.selection = picked.scrolledUp(scrolled, oldest)
+        if (tab.topRow != 0 || tab.selection != null) tab.topRow = (tab.topRow - scrolled).coerceIn(oldest, 0)
     }
 
-    /** Back to the sign-in form. */
+    /** Shows the session numbered [number]. */
+    fun showSession(number: Int) {
+        val tab = tabs.firstOrNull { it.number == number } ?: return
+        if (tab === shown) return
+        shown?.selection = null
+        shown = tab
+        publishSessions()
+    }
+
+    /** Closes the session numbered [number]. Closing the last one goes back to the sign-in form. */
+    fun closeSession(number: Int) {
+        val tab = tabs.firstOrNull { it.number == number } ?: return
+        if (tabs.size == 1) return disconnect()
+        if (_state.value.reconnecting == number) {
+            connectJob?.cancel()
+            _state.update { it.copy(connecting = false, reconnecting = null) }
+        }
+        val at = tabs.indexOf(tab)
+        tabs.removeAt(at)
+        stop(tab)
+        // Like closing a browser tab: the one after it moves into its place, or the one before if it was last.
+        if (shown === tab) shown = tabs[at.coerceAtMost(tabs.lastIndex)]
+        publishSessions()
+    }
+
+    /** Hides the message about a session that couldn't be opened next to the others. */
+    fun dismissError() = _state.update { it.copy(error = null) }
+
+    /** Closes every session and goes back to the sign-in form. */
     fun disconnect() = close(forgetSecrets = false)
+
+    /** Ends [tab]'s shell. */
+    private fun stop(tab: Tab) {
+        tab.ioJob?.cancel()
+        val s = tab.shell
+        tab.shell = null
+        tab.outgoing?.close()
+        tab.outgoing = null
+        if (s != null) viewModelScope.launch(Dispatchers.IO) { s.close() }
+        tab.emulator = null
+        tab.selection = null
+    }
 
     private fun close(forgetSecrets: Boolean) {
         connectJob?.cancel()
-        ioJob?.cancel()
-        val s = shell
-        shell = null
-        outgoing?.close()
-        outgoing = null
-        if (s != null) viewModelScope.launch(Dispatchers.IO) { s.close() }
-        emulator = null
-        selection = null
+        retry = null
+        tabs.forEach(::stop)
+        tabs.clear()
+        shown = null
         _state.update {
             it.copy(
                 connecting = false,
-                open = false,
-                ended = null,
+                reconnecting = null,
+                sessions = emptyList(),
+                current = null,
                 hostKeyPrompt = null,
                 keyImport = null,
                 form = if (forgetSecrets) it.form.copy(password = "", remember = false, key = null, method = SshMethod.Password) else it.form,
@@ -360,8 +492,10 @@ class TerminalViewModel(
     }
 
     override fun onCleared() {
-        shell?.let { s -> Thread { s.close() }.start() } // viewModelScope is already cancelled here
-        shell = null
+        // viewModelScope is already cancelled here
+        val open = tabs.mapNotNull { it.shell }
+        if (open.isNotEmpty()) Thread { open.forEach { it.close() } }.start()
+        tabs.forEach { it.shell = null }
     }
 
     // endregion
@@ -376,14 +510,17 @@ class TerminalViewModel(
         this.rows = rows
         this.cellWidth = cellWidth
         this.cellHeight = cellHeight
-        emulator?.let {
-            it.resize(columns, rows, cellWidth, cellHeight)
-            topRow = topRow.coerceIn(-it.screen.activeTranscriptRows, 0)
-            selection = null // resizing rewraps the lines, so the cells no longer name the same text
-            revision++
+        // Every session shares the one pane, so each takes its size.
+        for (tab in tabs) {
+            tab.emulator?.let {
+                it.resize(columns, rows, cellWidth, cellHeight)
+                tab.topRow = tab.topRow.coerceIn(-it.screen.activeTranscriptRows, 0)
+                tab.selection = null // resizing rewraps the lines, so the cells no longer name the same text
+                tab.revision++
+            }
+            val s = tab.shell ?: continue
+            viewModelScope.launch(Dispatchers.IO) { runCatching { s.resize(columns, rows, columns * cellWidth, rows * cellHeight) } }
         }
-        val s = shell ?: return
-        viewModelScope.launch(Dispatchers.IO) { runCatching { s.resize(columns, rows, columns * cellWidth, rows * cellHeight) } }
     }
 
     fun changeFontSize(sp: Float) {
@@ -453,6 +590,19 @@ class TerminalViewModel(
 
     fun runCommand(command: String) = send(command + "\r")
 
+    /** Types [snippet] into the shown session, pressing Enter if it runs straight away. */
+    fun runSnippet(snippet: Snippet) = send(snippet.keystrokes)
+
+    /** Adds [snippet], or changes the saved one with its id. */
+    fun saveSnippet(snippet: Snippet) = prefs.setTerminalSnippets(snippets.value.saving(snippet))
+
+    fun deleteSnippet(id: String) = prefs.setTerminalSnippets(snippets.value.filterNot { it.id == id })
+
+    /** Moves a snippet [by] places along the row. */
+    fun moveSnippet(id: String, by: Int) = prefs.setTerminalSnippets(snippets.value.moving(id, by))
+
+    fun setShowSnippets(show: Boolean) = prefs.setShowTerminalSnippets(show)
+
     // endregion
 
     // region selection
@@ -506,8 +656,10 @@ class TerminalViewModel(
 
     /** The theme's terminal colors changed: [TerminalTheme.apply] has set the new defaults. */
     fun recolor() {
-        emulator?.mColors?.reset()
-        revision++
+        for (tab in tabs) {
+            tab.emulator?.mColors?.reset()
+            tab.revision++
+        }
     }
 
     // endregion

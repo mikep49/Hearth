@@ -7,6 +7,14 @@ import dev.hearth.casaos.data.Credentials
 import dev.hearth.casaos.data.TokenDto
 import dev.hearth.casaos.data.TrashItem
 import dev.hearth.casaos.data.TrashRefusal
+import dev.hearth.casaos.data.ServerOperation
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import kotlinx.coroutines.test.runTest
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -286,6 +294,52 @@ class CasaClientTest {
             assertEquals("POST", it.method); assertEquals("/v1/batch/task", it.path)
             assertEquals("""{"type":"move","to":"/DATA/Media","style":"skip","item":[{"from":"/DATA/a"}]}""", it.body.readUtf8())
         }
+    }
+
+    @Test fun `text files are saved, and folders measured, as the dashboard does`() = runTest {
+        signedIn()
+        server.enqueue(json(ok))
+        client.writeText("/DATA/app/config.yml", "a: \"1\"\nb: 2\n")
+        server.takeRequest().let {
+            assertEquals("PUT", it.method); assertEquals("/v1/file", it.path)
+            assertEquals("""{"path":"/DATA/app/config.yml","content":"a: \"1\"\nb: 2\n"}""", it.body.readUtf8())
+        }
+        server.enqueue(json("""{"success":200,"message":"ok","data":123456789012}"""))
+        assertEquals(123456789012L, client.folderSize("/DATA/Media & more"))
+        server.takeRequest().let {
+            assertEquals("GET", it.method); assertEquals("/v1/folder/size", it.requestUrl!!.encodedPath)
+            assertEquals("/DATA/Media & more", it.requestUrl!!.queryParameter("path"))
+        }
+        server.enqueue(json("""{"success":200,"message":"ok","data":7}"""))
+        assertEquals(7, client.folderCount("/DATA"))
+        assertEquals("/v1/folder/count", server.takeRequest().requestUrl!!.encodedPath)
+    }
+
+    @Test fun `copies and moves are followed on the message bus's event socket`() = runBlocking<Unit> {
+        signedIn()
+        val report = """{"data":[{"id":"t1","type":"copy","to":"/DATA/Media","processed_size":5,"total_size":10,"finished":false,"status":"PROCESSING","processing_path":"/DATA/a"}],"state":"NORMAL"}"""
+        val frame = """{"sourceID":"casaos","name":"casaos:file:operate","properties":{"file_operate":${JsonPrimitive(report)}},"timestamp":"2026-12-10T10:00:00Z","uuid":"u1"}"""
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(frame)
+            }
+        }))
+        var opened = false
+        val first = withTimeout(10_000) { client.fileOperations(opened = { opened = true }).first() }
+        assertTrue(opened)
+        assertEquals(listOf(ServerOperation("t1", "copy", "/DATA/Media", 5, 10, finished = false, status = "PROCESSING")), first)
+        server.takeRequest().let {
+            assertEquals("/v2/message_bus/event/casaos", it.requestUrl!!.encodedPath)
+            assertEquals("casaos:file:operate", it.requestUrl!!.queryParameter("names"))
+            assertEquals("A1", it.getHeader("Authorization"))
+        }
+    }
+
+    @Test fun `a server whose message bus can't be reached ends the reports with a network error`() = runBlocking<Unit> {
+        signedIn()
+        server.enqueue(json("""{"message":"not found"}""", 404))
+        val e = assertThrows(CasaException.Network::class.java) { runTestBlocking { client.fileOperations().first() } }
+        assertTrue(e.message!!.contains("404"))
     }
 
     @Test fun `only ReCasaOS is sent deletes to its trash, asked once per server`() = runTest {

@@ -30,7 +30,7 @@ Sign in with your server's address (for example `192.168.1.20` or `casaos.local`
 | **Home** | Live CPU, temperature, memory, network and storage, arranged and sized the way you like, with every drive's health, a Task manager showing what each app uses and shortcuts to the apps you pick |
 | **Apps** | Start, stop, restart and update apps, change their settings or version, and read their logs live |
 | **App Store** | Browse and install apps from your server's stores |
-| **Files** | Browse, preview, upload, download, share and search everything on the server, as a list, as thumbnails or as a photo gallery. Optionally, your servers in Android's Files app too |
+| **Files** | Browse, preview, upload, download, share and search everything on the server, as a list, as thumbnails or as a photo gallery. Pin folders, edit small text files, and follow copies and moves as they go. Optionally, your servers in Android's Files app too |
 | **Share to Hearth** | Share photos, videos, files or text from any app to a server folder you pick |
 | **Terminal** | An SSH shell with password or key sign-in, copy and paste, extra keys and a one-tap server update |
 | **Servers** | Save several servers and switch between them |

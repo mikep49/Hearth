@@ -164,6 +164,28 @@ import dev.hearth.casaos.data.uniqueName
 import dev.hearth.casaos.data.walkFolders
 import dev.hearth.casaos.data.without
 import dev.hearth.casaos.data.withoutNested
+import dev.hearth.casaos.data.EDIT_MAX_BYTES
+import dev.hearth.casaos.data.EditableText
+import dev.hearth.casaos.data.NotEditable
+import dev.hearth.casaos.data.OperationStep
+import dev.hearth.casaos.data.OperationTracker
+import dev.hearth.casaos.data.Places
+import dev.hearth.casaos.data.ServerOperation
+import dev.hearth.casaos.data.editableText
+import dev.hearth.casaos.data.moved
+import dev.hearth.casaos.data.visited
+import dev.hearth.casaos.data.withoutWithin
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PushPin
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -230,6 +252,8 @@ data class FilesState(
     val clipboard: Clipboard? = null,
     val pendingUpload: PendingUpload? = null,
     val confirmDelete: DeleteConfirm? = null,
+    /** A copy or move pasted here that the server is still working on. */
+    val serverTask: Transfer? = null,
 ) {
     val canGoUp get() = path != ROOT && path != "/"
 }
@@ -253,6 +277,8 @@ class FilesViewModel(
     private val phoneFiles: PhoneFiles,
     private val prefs: PrefsStore,
     private val transfers: Transfers,
+    /** The server's id, which its pinned and recent folders are kept under. */
+    private val server: String,
     /** Whether Hearth is on screen, rather than in the background. */
     private val inFront: () -> Boolean,
     /** How much of a photo its thumbnail may download right now: less on mobile data, as chosen in Settings. */
@@ -326,6 +352,7 @@ class FilesViewModel(
             try {
                 val listing = client.folder(path)
                 _state.update { it.copy(listing = listing, loading = false) }
+                if (path != ROOT) prefs.updatePlaces(server) { it.copy(recent = it.recent.visited(path)) }
             } catch (e: CasaException) {
                 _state.update { it.copy(listing = null, loading = false, error = e.message) }
             }
@@ -345,6 +372,24 @@ class FilesViewModel(
         indexStale = true
         galleryLoader.outdated()
     }
+
+    // region places
+
+    /** This server's pinned folders and the ones opened lately. */
+    val places: StateFlow<Places> = prefs.places.map { it[server] ?: Places() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, prefs.places.value[server] ?: Places())
+
+    /** Pins [path], at the end of the pinned folders, or unpins it. */
+    fun setPinned(path: String, pinned: Boolean) =
+        prefs.updatePlaces(server) { it.copy(pinned = if (pinned) it.pinned - path + path else it.pinned - path) }
+
+    fun clearRecent() = prefs.updatePlaces(server) { it.copy(recent = emptyList()) }
+
+    /** Keeps pinned and recent folders pointing at a folder that was renamed or moved from [from] to [to]. */
+    private fun folderMoved(from: String, to: String) =
+        prefs.updatePlaces(server) { Places(it.pinned.moved(from, to), it.recent.moved(from, to)) }
+
+    // endregion
 
     // region search
 
@@ -557,6 +602,7 @@ class FilesViewModel(
         viewModelScope.launch {
             val newPath = join(dir, name)
             if (change("Couldn't rename ${entry.name}") { client.rename(entry.path, newPath) }) {
+                if (entry.isDir) folderMoved(entry.path, newPath)
                 patchIndex { it.renamed(entry.path, newPath) }
                 galleryLoader.renamed(entry.path, newPath)
                 reloadIfShowing(dir)
@@ -617,6 +663,9 @@ class FilesViewModel(
     /** Follows [entries] being gone from the server: from search, the gallery and the open folder. */
     private fun removed(entries: List<FileEntry>) {
         patchIndex { it.without(entries.map { e -> e.path }) }
+        // Pins stay, so Undo brings a pinned folder back pinned; a pin to a folder that's gone offers to unpin it.
+        val dirs = entries.filter { it.isDir }.map { it.path }
+        if (dirs.isNotEmpty()) prefs.updatePlaces(server) { it.copy(recent = it.recent.withoutWithin(dirs)) }
         galleryLoader.deleted(entries.mapTo(HashSet()) { it.path })
         // Search results can come from any folder, including ones above the open folder.
         val here = _state.value.path
@@ -673,19 +722,94 @@ class FilesViewModel(
             _messages.tryEmit(problem)
             return
         }
-        _state.update { it.copy(clipboard = null) }
-        viewModelScope.launch {
-            val what = if (clip.entries.size == 1) clip.entries[0].name else plural(clip.entries.size, "item")
-            val ok = change(if (clip.move) "Couldn't move" else "Couldn't copy") {
-                client.transfer(clip.entries.map { it.path }, dest, move = clip.move)
-            }
-            if (!ok) return@launch
-            filesChanged()
-            // The server does the work in the background: give small items a moment to land before reloading.
-            _messages.emit(if (clip.move) "Moving $what here" else "Copying $what here. Big folders take a while; pull down to refresh.")
-            delay(800)
-            reloadIfShowing(dest)
+        if (_state.value.serverTask != null) {
+            _messages.tryEmit("Wait for the current ${if (clip.move) "move" else "copy"} to finish")
+            return
         }
+        val label = "${if (clip.move) "Moving" else "Copying"} ${what(clip.entries)} to ${folderName(dest)}"
+        _state.update { it.copy(clipboard = null, serverTask = Transfer(label)) }
+        viewModelScope.launch {
+            try {
+                pasteAndFollow(clip, dest)
+            } finally {
+                _state.update { it.copy(serverTask = null) }
+            }
+        }
+    }
+
+    /**
+     * Asks the server to copy or move [clip] into [dest], then follows its progress until it's done. The server
+     * hides items from [dest]'s listing until their copy or move is over, so the folder is read again only then.
+     */
+    private suspend fun pasteAndFollow(clip: Clipboard, dest: String) = coroutineScope {
+        val reports = Channel<List<ServerOperation>>(Channel.CONFLATED)
+        val listening = CompletableDeferred<Unit>()
+        // Listening starts first, so the server can't finish a small copy before Hearth hears about it.
+        val listener = launch {
+            try {
+                client.fileOperations(opened = { listening.complete(Unit) }).collect { reports.send(it) }
+            } catch (_: CasaException) {
+                // Followed by reading the folder instead, below.
+            } finally {
+                listening.complete(Unit)
+                reports.close()
+            }
+        }
+        withTimeoutOrNull(LISTEN_WAIT_MS) { listening.await() }
+        val ok = change(if (clip.move) "Couldn't move" else "Couldn't copy") {
+            client.transfer(clip.entries.map { it.path }, dest, move = clip.move)
+        }
+        if (!ok) {
+            listener.cancel()
+            return@coroutineScope
+        }
+        filesChanged()
+        val step = followReports(reports, OperationTracker(clip.move, dest))
+        listener.cancel()
+        val what = what(clip.entries)
+        val into = folderName(dest)
+        val message = when (step) {
+            OperationStep.Done -> null
+            is OperationStep.Failed ->
+                "Couldn't ${if (clip.move) "move" else "copy"} all of $what" + (step.reason?.let { " ($it)" } ?: "")
+            // Lost track of it: look at the folder until everything shows up there.
+            else -> if (landed(dest, clip.entries.map { it.name })) null
+            else "Still ${if (clip.move) "moving" else "copying"} $what on the server. Pull down to refresh later."
+        }
+        filesChanged()
+        if (clip.move) clip.entries.filter { it.isDir }.forEach { folderMoved(it.path, join(dest, it.name)) }
+        val here = _state.value.path
+        if (here == dest || (clip.move && clip.entries.any { parentOf(it.path) == here })) open(here)
+        _messages.emit(message ?: "${if (clip.move) "Moved" else "Copied"} $what to $into")
+    }
+
+    /** Passes on the progress of the operation [tracker] picks out. Null when the reports stop before it ends. */
+    private suspend fun followReports(reports: ReceiveChannel<List<ServerOperation>>, tracker: OperationTracker): OperationStep? {
+        while (true) {
+            // While anything is queued, the server reports every 3 seconds: a long silence means it's lost.
+            val report = withTimeoutOrNull(REPORT_SILENCE_MS) { reports.receiveCatching() } ?: return null
+            val operations = report.getOrNull() ?: return null
+            when (val step = tracker.next(operations)) {
+                is OperationStep.Running -> _state.update { it.copy(serverTask = it.serverTask?.copy(progress = step.progress)) }
+                OperationStep.Waiting -> Unit
+                else -> return step
+            }
+        }
+    }
+
+    /** Waits for every one of [names] to be listed in [dir], which happens once the server is done with them. False if that takes too long. */
+    private suspend fun landed(dir: String, names: List<String>): Boolean {
+        val until = SystemClock.elapsedRealtime() + LANDING_WAIT_MS
+        while (SystemClock.elapsedRealtime() < until) {
+            val listed = try {
+                client.folder(dir).entries.mapTo(HashSet()) { it.name }
+            } catch (_: CasaException) {
+                emptySet()
+            }
+            if (listed.containsAll(names)) return true
+            delay(LANDING_POLL_MS)
+        }
+        return false
     }
 
     // endregion
@@ -708,8 +832,76 @@ class FilesViewModel(
         Result.failure(e)
     }
 
+    private val _saves = MutableStateFlow(0)
+
+    /** Counts edits saved, so a preview of the file reads it again. */
+    val saves: StateFlow<Int> = _saves.asStateFlow()
+
+    /** The whole of a small text file, to edit; fails with a reason to show when it can't be edited. */
+    suspend fun readForEditing(entry: FileEntry): Result<EditableText> = try {
+        val bytes = client.readStart(entry.path, EDIT_MAX_BYTES + 1)
+        if (bytes.size > EDIT_MAX_BYTES) throw NotEditable("This file is too big to edit in Hearth")
+        Result.success(withContext(Dispatchers.Default) { editableText(bytes) })
+    } catch (e: CasaException) {
+        Result.failure(e)
+    } catch (e: NotEditable) {
+        Result.failure(e)
+    }
+
+    /**
+     * Saves [edited] over [entry], which held [original] when it was opened. Unless [overwrite], it first checks
+     * the file still holds that, so changes made meanwhile (by an app, say) aren't lost without asking.
+     */
+    suspend fun saveText(entry: FileEntry, original: EditableText, edited: String, overwrite: Boolean): SaveOutcome {
+        try {
+            if (!overwrite) {
+                val now = client.readStart(entry.path, EDIT_MAX_BYTES + 1)
+                val same = now.size <= EDIT_MAX_BYTES && runCatching { editableText(now) }.getOrNull() == original
+                if (!same) return SaveOutcome.ChangedOnServer
+            }
+            client.writeText(entry.path, original.saved(edited))
+        } catch (e: CasaException) {
+            return SaveOutcome.Failed(e.message ?: "Network error")
+        }
+        _saves.update { it + 1 }
+        // Its size and date changed: search and the open folder show it as it is now.
+        indexStale = true
+        reloadIfShowing(parentOf(entry.path))
+        _messages.emit("Saved ${entry.name}")
+        return SaveOutcome.Saved
+    }
+
+    /** How big a folder is and how many items are in it, which the server works out when asked. */
+    suspend fun folderDetails(path: String): Result<FolderDetails> = try {
+        coroutineScope {
+            val size = async { client.folderSize(path) }
+            val count = async { client.folderCount(path) }
+            Result.success(FolderDetails(size.await(), count.await()))
+        }
+    } catch (e: CasaException) {
+        Result.failure(e)
+    }
+
     // endregion
 }
+
+/** How saving an edited text file went. */
+sealed interface SaveOutcome {
+    data object Saved : SaveOutcome
+    /** The file changed on the server since it was opened, and wasn't saved over. */
+    data object ChangedOnServer : SaveOutcome
+    data class Failed(val message: String) : SaveOutcome
+}
+
+data class FolderDetails(val size: Long, val items: Int)
+
+/** How long a paste waits for the server's progress reports to start listening before going ahead without them. */
+private const val LISTEN_WAIT_MS = 5_000L
+/** A copy or move that goes this long without a report is followed by reading its folder instead. */
+private const val REPORT_SILENCE_MS = 15_000L
+private const val LANDING_POLL_MS = 3_000L
+/** How long reading the folder waits for a copy or move to show up there before saying to look later. */
+private const val LANDING_WAIT_MS = 10 * 60_000L
 
 const val TEXT_PREVIEW_BYTES = 256 * 1024
 
@@ -728,9 +920,12 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
     val thumbnails by viewModel.thumbnails.collectAsStateWithLifecycle()
     val thumbnailDownload by viewModel.thumbnailDownload.collectAsStateWithLifecycle()
     val gallery by viewModel.gallery.collectAsStateWithLifecycle()
+    val places by viewModel.places.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     var dialog by remember { mutableStateOf<FileDialog?>(null) }
+    var placesOpen by rememberSaveable { mutableStateOf(false) }
+    var detailsOf by remember { mutableStateOf<FileEntry?>(null) }
     var previewPath by rememberSaveable { mutableStateOf<String?>(null) }
     var addMenu by remember { mutableStateOf(false) }
     // Searches the open folder and the whole server; opening another folder starts a fresh search.
@@ -862,6 +1057,7 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                             }) { Icon(Icons.Rounded.SelectAll, "Select all") }
                             IconButton(onClick = { selected = emptyMap() }) { Icon(Icons.Rounded.Close, "Clear selection") }
                         } else {
+                            IconButton(onClick = { placesOpen = true }) { Icon(Icons.Rounded.PushPin, "Pinned and recent folders") }
                             IconButton(onClick = viewModel::openGallery) { Icon(Icons.Rounded.PhotoLibrary, "Show photos as a gallery") }
                             // Shows the view a tap switches to, as file managers do.
                             IconButton(onClick = { viewModel.setThumbnails(!thumbnails) }) {
@@ -876,6 +1072,8 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                     }
                 }
                 state.transfer?.let { TransferBar(it, side, onCancel = viewModel::cancelTransfer) }
+                // CasaOS can't stop a copy or move once it has started, so there's nothing to cancel.
+                state.serverTask?.let { TransferBar(it, side, onCancel = null) }
                 state.clipboard?.let { clip ->
                     ClipboardBar(clip, side, onCancel = viewModel::clearClipboard, onPaste = viewModel::paste)
                 }
@@ -889,7 +1087,13 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                     when {
                         listing == null && state.loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
                         listing == null -> EmptyState("Couldn't open this folder", state.error.orEmpty(), icon = Icons.Rounded.CloudOff) {
-                            TextButton(onClick = viewModel::reload) { Text("Try again") }
+                            Row {
+                                // A pinned folder that was deleted or renamed elsewhere can be let go of here.
+                                if (state.path in places.pinned) {
+                                    TextButton(onClick = { viewModel.setPinned(state.path, false); viewModel.up() }) { Text("Unpin") }
+                                }
+                                TextButton(onClick = viewModel::reload) { Text("Try again") }
+                            }
                         }
                         listing.entries.isEmpty() && !searching ->
                             EmptyState(
@@ -905,6 +1109,8 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                             val onAction: (FileEntry, FileAction) -> Unit = { entry, action ->
                                 when (action) {
                                     FileAction.Select -> toggle(entry)
+                                    FileAction.Details -> detailsOf = entry
+                                    FileAction.Pin -> viewModel.setPinned(entry.path, entry.path !in places.pinned)
                                     FileAction.OpenWith -> viewModel.openWith(entry, share = false)
                                     FileAction.Share -> viewModel.openWith(entry, share = true)
                                     FileAction.Download -> viewModel.download(entry)
@@ -935,6 +1141,7 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                                         selecting = selecting,
                                         selected = entry.path in selected,
                                         onSelect = { toggle(entry) },
+                                        pinned = entry.path in places.pinned,
                                     )
                                 }
                                 if (searching) {
@@ -955,6 +1162,7 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                                             selecting = selecting,
                                             selected = entry.path in selected,
                                             onSelect = { toggle(entry) },
+                                        pinned = entry.path in places.pinned,
                                         )
                                     }
                                 }
@@ -974,6 +1182,7 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                                         selecting = selecting,
                                         selected = entry.path in selected,
                                         onSelect = { toggle(entry) },
+                                        pinned = entry.path in places.pinned,
                                     )
                                 }
                                 if (searching) {
@@ -994,6 +1203,7 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                                             selecting = selecting,
                                             selected = entry.path in selected,
                                             onSelect = { toggle(entry) },
+                                        pinned = entry.path in places.pinned,
                                         )
                                     }
                                 }
@@ -1078,6 +1288,29 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
     }
 
     state.pendingUpload?.let { UploadConflictDialog(it, onChoice = viewModel::resolveUpload) }
+
+    if (placesOpen) {
+        PlacesSheet(
+            places = places,
+            current = state.path.takeIf { state.canGoUp },
+            onOpen = { placesOpen = false; query = ""; viewModel.open(it) },
+            onPin = viewModel::setPinned,
+            onClearRecent = viewModel::clearRecent,
+            onDismiss = { placesOpen = false },
+        )
+    }
+
+    detailsOf?.let { entry ->
+        FileDetailsSheet(
+            entry,
+            location = parentOf(entry.path),
+            details = viewModel::folderDetails,
+            onOpenLocation = if (parentOf(entry.path) == state.path) null else {
+                { detailsOf = null; query = ""; viewModel.open(parentOf(entry.path)) }
+            },
+            onDismiss = { detailsOf = null },
+        )
+    }
 
     // A preview can be opened from the gallery, from the folder or from search results anywhere on the server.
     val previewEntry = previewPath?.let { p ->
@@ -1198,17 +1431,19 @@ private fun SearchStatus(
 private fun locationOf(entry: FileEntry): String =
     parentOf(entry.path).removePrefix(ROOT).trim('/').ifEmpty { folderName(ROOT) }
 
+/** A transfer's progress, with ✕ to cancel it unless [onCancel] is null. */
 @Composable
-private fun TransferBar(t: Transfer, side: Dp, onCancel: () -> Unit) {
+private fun TransferBar(t: Transfer, side: Dp, onCancel: (() -> Unit)?) {
     // The button's own padding stands in for most of the gutter on its side.
-    Row(Modifier.padding(start = side, end = (side - 12.dp).coerceAtLeast(0.dp)), verticalAlignment = Alignment.CenterVertically) {
+    val end = if (onCancel != null) (side - 12.dp).coerceAtLeast(0.dp) else side
+    Row(Modifier.padding(start = side, end = end), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Text(t.label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val p = t.progress
             if (p != null) LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth().padding(top = 6.dp))
             else LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
         }
-        IconButton(onClick = onCancel) { Icon(Icons.Rounded.Close, "Cancel") }
+        if (onCancel != null) IconButton(onClick = onCancel) { Icon(Icons.Rounded.Close, "Cancel") }
     }
 }
 
@@ -1278,8 +1513,15 @@ private fun Breadcrumbs(path: String, onNavigate: (String) -> Unit) {
     }
 }
 
-private enum class FileAction(val label: String, val icon: ImageVector, val filesOnly: Boolean = false) {
+private enum class FileAction(
+    val label: String,
+    val icon: ImageVector,
+    val filesOnly: Boolean = false,
+    val foldersOnly: Boolean = false,
+) {
     Select("Select", Icons.Rounded.CheckCircle),
+    Details("Details", Icons.Rounded.Info),
+    Pin("Pin", Icons.Rounded.PushPin, foldersOnly = true),
     OpenWith("Open with…", Icons.AutoMirrored.Rounded.OpenInNew, filesOnly = true),
     Share("Share", Icons.Rounded.Share, filesOnly = true),
     Download("Download", Icons.Rounded.Download, filesOnly = true),
@@ -1303,6 +1545,7 @@ private fun FileRow(
     selected: Boolean,
     onSelect: () -> Unit,
     location: String? = null,
+    pinned: Boolean = false,
 ) {
     var menu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
@@ -1355,20 +1598,21 @@ private fun FileRow(
                 }
             }
         }
-        FileMenu(entry, expanded = menu, onDismiss = { menu = false }, onAction = onAction)
+        FileMenu(entry, pinned, expanded = menu, onDismiss = { menu = false }, onAction = onAction)
     }
 }
 
-/** An item's ⋮ menu, the same in the list and in the thumbnail view. */
+/** An item's ⋮ menu, the same in the list and in the thumbnail view. [pinned] is whether the folder is pinned. */
 @Composable
-private fun FileMenu(entry: FileEntry, expanded: Boolean, onDismiss: () -> Unit, onAction: (FileAction) -> Unit) {
+private fun FileMenu(entry: FileEntry, pinned: Boolean, expanded: Boolean, onDismiss: () -> Unit, onAction: (FileAction) -> Unit) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, offset = DpOffset(14.dp, 0.dp)) {
-        FileAction.entries.filter { !it.filesOnly || !entry.isDir }.forEach { action ->
+        FileAction.entries.filter { if (entry.isDir) !it.filesOnly else !it.foldersOnly }.forEach { action ->
             if (action == FileAction.Rename && !entry.isDir) HorizontalDivider()
             if (action == FileAction.Delete) HorizontalDivider()
             val danger = action == FileAction.Delete
+            val label = if (action == FileAction.Pin && pinned) "Unpin" else action.label
             DropdownMenuItem(
-                text = { Text(action.label, color = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified) },
+                text = { Text(label, color = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified) },
                 leadingIcon = { Icon(action.icon, null, tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) },
                 onClick = { onDismiss(); onAction(action) },
             )
@@ -1396,6 +1640,7 @@ private fun FileTile(
     selected: Boolean,
     onSelect: () -> Unit,
     location: String? = null,
+    pinned: Boolean = false,
 ) {
     var menu by remember { mutableStateOf(false) }
     // Whether the photo is showing, rather than the icon that stands in for it.
@@ -1455,7 +1700,7 @@ private fun FileTile(
                 )
             }
         }
-        FileMenu(entry, expanded = menu, onDismiss = { menu = false }, onAction = onAction)
+        FileMenu(entry, pinned, expanded = menu, onDismiss = { menu = false }, onAction = onAction)
     }
 }
 

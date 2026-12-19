@@ -41,6 +41,8 @@ import dev.hearth.casaos.files.ServerDocumentsProvider
 import dev.hearth.casaos.files.TransferNotifications
 import dev.hearth.casaos.files.TransferService
 import dev.hearth.casaos.files.pruneThumbnailPhotos
+import dev.hearth.casaos.report.ServerReportSource
+import dev.hearth.casaos.report.ServerReports
 import dev.hearth.casaos.ui.theme.ThemeStore
 import dev.hearth.casaos.widget.PrefsWidgetStorage
 import dev.hearth.casaos.widget.ServerStatsWidgets
@@ -90,6 +92,12 @@ class AppContainer(private val app: Application) {
     }
 
     fun downloader(client: CasaClient) = FileDownloader(app, client)
+
+    /** Makes PDF reports of the server at [baseUrl], with system details over the SSH login saved for it. */
+    fun reports(client: CasaClient, baseUrl: String): ServerReports {
+        val server = baseUrl.toHttpUrlOrNull()?.host ?: baseUrl
+        return ServerReports(app, ServerReportSource(client, { ssh.loadForReading(server) }, ssh), baseUrl)
+    }
     fun phoneFiles(client: CasaClient) = PhoneFiles(app, client)
 
     /** Lists image versions for the version picker. Separate from [client], so the CasaOS token never goes to a registry. */

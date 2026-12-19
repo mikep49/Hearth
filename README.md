@@ -34,6 +34,7 @@ Sign in with your server's address (for example `192.168.1.20` or `casaos.local`
 | **Share to Hearth** | Share photos, videos, files or text from any app to a server folder you pick |
 | **Terminal** | An SSH shell with password or key sign-in, several sessions at once, saved one-tap commands, copy and paste, extra keys and a one-tap server update |
 | **Servers** | Save several servers and switch between them |
+| **Server report** | A PDF of your server, fastfetch style: OS, hardware, usage, drives and apps, with a summary of anything that needs a look |
 | **Tailscale** | See whether you reach the server through Tailscale, directly or relayed, and the other devices on your tailnet |
 | **Alerts** | Optional notifications when a server goes offline, storage is nearly full, an app stops or an update is out |
 | **Lock** | Optional fingerprint, face or PIN lock, for all of Hearth or just the terminal and apps |

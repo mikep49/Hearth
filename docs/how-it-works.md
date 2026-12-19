@@ -114,6 +114,13 @@ Hearth runs on Android 10 or later, phones and tablets.
 - CasaOS knows nothing about Tailscale, so the server's side is read with `tailscale status --json` over SSH. Like the Task manager, it uses your sign-in from the Terminal tab, until Hearth closes or for good with an SSH key or **Remember password**. Hearth looks for Tailscale installed on the server itself first, then for a running Docker container whose image is Tailscale's (how the app from an app store runs), using `sudo` for Docker if your account isn't in the `docker` group. It reads every five seconds while the page is open, and closes its SSH connection when you leave it.
 - The page only shows things. It doesn't turn Tailscale on or off, on the phone or on the server.
 
+### Server report
+
+- **Settings › Server report** saves a PDF about the server in `Downloads/Hearth` (for example `Hearth report - casaos - 2026-12-19 14.30.pdf`) and offers to open it in the phone's PDF viewer. It takes a few seconds: network speeds need two readings a second apart, and CasaOS runs `smartctl` to read the drives.
+- The first page starts with an overview in the style of fastfetch: Hearth's flame where fastfetch has the distribution's logo, then `user@hostname` and lines for the OS, machine, kernel, uptime, packages, shell, CasaOS version, CPU, GPU, memory, swap, system disk, local IP addresses, network speed, load, processes, apps and Docker version.
+- **Summary** says how the server is doing, worst first: a failing drive, a volume over 90% (or 97%) full, a hot CPU (80°C, or 90°C) or drive (55°C), CPU or memory over 90%, a load average above the number of cores, swap over half used, failed systemd services, apps that aren't running, app updates, and a pending restart for updates. With no problem it says everything looks healthy. Then come **Resources** (usage bars), **Storage** (each drive with its health, temperature and volumes) and **Apps** (each app's status, image and whether an update is out).
+- The OS, kernel, uptime, load, swap, packages, addresses and failed services aren't in CasaOS's API, so they're read over SSH with a short POSIX `sh` script, using your sign-in from the Terminal tab like the Task manager. Without one, the report is made from CasaOS's API alone and says what's missing. The SSH connection is closed once the report is made.
+
 ### Alerts
 
 - Off until you turn on **Alerts** in Settings › Notifications. On Android 13 and later, turning them on asks for permission to show notifications. Each kind can be turned off on its own, there or in Android's notification settings.
@@ -193,6 +200,7 @@ Hearth runs on Android 10 or later, phones and tablets.
 | Files | `GET /v1/folder?path=`, `GET /v1/file?path=` (with a `Range` header for Android Files and for the start of a photo, see Files above); new folder `POST /v1/folder`, rename `PUT /v1/file/name`, delete `DELETE /v1/batch` with the paths as a JSON list, copy / move `POST /v1/batch/task` (progress from the WebSocket `GET /v2/message_bus/event/casaos?names=casaos:file:operate`), save a text file `PUT /v1/file` with `{path, content}`, folder size and item count `GET /v1/folder/size` and `/v1/folder/count`, upload `POST /v1/file/upload` (1 MB chunks, like the dashboard) |
 | App Store | `GET /v2/app_management/apps`; install: `GET .../apps/{id}/compose` (YAML), then `POST /v2/app_management/compose?check_port_conflict=true`; uninstall: `DELETE .../compose/{id}?delete_config_folder=` |
 | Power | `PUT /v1/sys/state/{restart\|off}` |
+| Server report | `GET /v1/sys/utilization` (twice, a second apart), `GET /v1/disks`, `GET /v1/disks/usb`, `GET /v2/app_management/compose` and the version calls above |
 | Alerts | `GET /v1/sys/utilization` and `GET /v2/app_management/compose` at each check, `GET /v1/disks` and `/v1/disks/usb` at most every 6 hours |
 
 CasaOS expects the raw JWT in the `Authorization` header (no `Bearer`). Endpoints were taken from the CasaOS source and OpenAPI specs. A video handed to the player gets its token after a call to `GET /v1/users/current`, which needs signing in, so an expired token is refreshed first.
@@ -285,7 +293,9 @@ app/src/main/kotlin/dev/hearth/casaos/
   shortcuts/ LauncherShortcuts (Terminal, Files and Task manager on Hearth's icon),
            ServerTileService (the Quick Settings tile) and its TileRefreshWorker
   widget/  the home screen widget (Glance), its settings screen and saved readings
+  report/  ServerReport (what a server report shows, read from CasaOS and over SSH, and its findings),
+           ReportPdf (draws it as a PDF and saves it in Downloads/Hearth)
   ui/      theme, components, and one package per screen (screen + ViewModel together)
 ```
 
-Unit tests are in `app/src/test/kotlin/dev/hearth/casaos/`. They cover the parsers, the API client (against a mock HTTP server), the SSH shell, keys, Task manager and Tailscale readings (against an in-process SSH server), text selection in the terminal, alerts, search, sorting, the app lock and more.
+Unit tests are in `app/src/test/kotlin/dev/hearth/casaos/`. They cover the parsers, the API client (against a mock HTTP server), the SSH shell, keys, Task manager and Tailscale readings, server reports (against an in-process SSH server), text selection in the terminal, alerts, search, sorting, the app lock and more.

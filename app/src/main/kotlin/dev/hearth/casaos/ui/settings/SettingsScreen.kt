@@ -1,5 +1,8 @@
 package dev.hearth.casaos.ui.settings
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,12 +24,16 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Summarize
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,6 +67,8 @@ import dev.hearth.casaos.data.PowerAction
 import dev.hearth.casaos.data.PrefsStore
 import dev.hearth.casaos.data.SessionStore
 import dev.hearth.casaos.data.ThumbnailDownload
+import dev.hearth.casaos.report.SavedReport
+import dev.hearth.casaos.report.ServerReports
 import androidx.compose.ui.text.style.TextAlign
 import dev.hearth.casaos.ui.components.Chevron
 import dev.hearth.casaos.ui.components.ListGroup
@@ -79,6 +88,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.IOException
 import dev.hearth.casaos.ui.components.readableWidth
 
 class SettingsViewModel(
@@ -92,6 +102,7 @@ class SettingsViewModel(
     private val terminalLock: AppLock,
     private val appsLock: AppLock,
     widgetOptions: WidgetOptionsStore,
+    private val reports: ServerReports,
 ) : ViewModel() {
     private val _version = MutableStateFlow<String?>(null)
     val version: StateFlow<String?> = _version.asStateFlow()
@@ -181,6 +192,35 @@ class SettingsViewModel(
     }
 
     fun signOut() = session.signOut()
+
+    private val _reportBusy = MutableStateFlow(false)
+    /** A report is being made. */
+    val reportBusy: StateFlow<Boolean> = _reportBusy.asStateFlow()
+
+    private val _savedReport = MutableStateFlow<SavedReport?>(null)
+    /** The report just saved, until Settings has offered to open it. */
+    val savedReport: StateFlow<SavedReport?> = _savedReport.asStateFlow()
+
+    /** Reads the server and saves a PDF report of it in Downloads/Hearth. */
+    fun createReport(serverName: String) {
+        if (_reportBusy.value) return
+        _reportBusy.value = true
+        viewModelScope.launch {
+            try {
+                _savedReport.value = reports.create(serverName)
+            } catch (e: CasaException) {
+                _messages.emit("Couldn't make the report: ${e.message}")
+            } catch (e: IOException) {
+                _messages.emit("Couldn't save the report: ${e.message}")
+            } finally {
+                _reportBusy.value = false
+            }
+        }
+    }
+
+    fun reportShown() {
+        _savedReport.value = null
+    }
 }
 
 @Composable
@@ -209,10 +249,26 @@ fun SettingsScreen(
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
     val showInFiles by viewModel.showInFiles.collectAsStateWithLifecycle()
     val mobileThumbnails by viewModel.mobileThumbnails.collectAsStateWithLifecycle()
+    val reportBusy by viewModel.reportBusy.collectAsStateWithLifecycle()
+    val savedReport by viewModel.savedReport.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var confirm by remember { mutableStateOf<PowerAction?>(null) }
     var confirmSignOut by remember { mutableStateOf(false) }
     // The Appearance, Notifications, Security & privacy and Tailscale pages cover this one; the middle two show messages themselves while open.
     if (!pageOpen) LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
+    if (!pageOpen) LaunchedEffect(savedReport) {
+        val saved = savedReport ?: return@LaunchedEffect
+        val result = snackbar.showSnackbar(
+            "Saved the report to Downloads/Hearth",
+            actionLabel = "Open",
+            withDismissAction = true,
+            duration = SnackbarDuration.Long,
+        )
+        viewModel.reportShown()
+        if (result == SnackbarResult.ActionPerformed && !openReport(context, saved)) {
+            snackbar.showSnackbar("No app on this phone can open PDFs. Find ${saved.name} in Downloads/Hearth.")
+        }
+    }
 
     Column(
         Modifier.verticalScroll(rememberScrollState()).readableWidth().padding(horizontal = 20.dp, vertical = 12.dp),
@@ -320,6 +376,17 @@ fun SettingsScreen(
 
         Section("Server") {
             ListGroup {
+                ListRow(
+                    "Server report",
+                    subtitle = if (reportBusy) "Checking the server…" else "Save a PDF of the server's details and health",
+                    icon = Icons.Rounded.Summarize,
+                    trailing = if (reportBusy) {
+                        { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+                    } else {
+                        null
+                    },
+                    onClick = { viewModel.createReport(serverLabel) },
+                )
                 ListRow("Restart server", icon = Icons.Rounded.RestartAlt, onClick = { confirm = PowerAction.Restart })
                 ListRow(
                     "Shut down",
@@ -367,6 +434,19 @@ fun SettingsScreen(
             },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** Opens a saved report in the phone's PDF viewer. False if there's none. */
+private fun openReport(context: Context, saved: SavedReport): Boolean {
+    val intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(saved.uri, ServerReports.PDF)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    return try {
+        context.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
     }
 }
 

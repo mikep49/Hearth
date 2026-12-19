@@ -69,8 +69,8 @@ class SavedSsh(
 
     /** What [read] can run on the server. */
     inner class Commands internal constructor(private val ssh: SshRunner, private val auth: SshAuth) {
-        /** Runs [command] as the SSH user, and returns what it printed and how it exited. */
-        suspend fun run(command: String): SshRunner.Result = ssh.run(command)
+        /** Runs [command] as the SSH user, with [stdin] as its input, and returns what it printed and how it exited. */
+        suspend fun run(command: String, stdin: String? = null): SshRunner.Result = ssh.run(command, stdin)
 
         /** Runs `docker` with [args] and returns its output, through sudo if the SSH user isn't in the docker group. */
         suspend fun docker(args: String): String {

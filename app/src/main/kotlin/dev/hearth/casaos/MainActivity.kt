@@ -405,6 +405,7 @@ private fun MainShell(
                 SettingsViewModel(
                     client, session.id, container.session, container.theme, container.prefs,
                     container.lock, container.terminalLock, container.appsLock, container.widgetOptions,
+                    container.reports(client, session.baseUrl),
                 )
             }
         }

@@ -970,10 +970,15 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
     }
     // Matches outside the open folder. Filtering a big index takes a moment, so it runs off the main thread.
     val elsewhere by produceState(SearchHits(emptyList(), 0), index, q, state.path, sort.showHidden) {
-        val entries = index?.entries.orEmpty()
+        val entries = index?.entries
+        if (q.isEmpty() || entries.isNullOrEmpty()) {
+            value = SearchHits(emptyList(), 0)
+            return@produceState
+        }
         val showHidden = sort.showHidden
         value = withContext(Dispatchers.Default) {
-            searchFiles(if (showHidden) entries else entries.filterNot { isHiddenPath(it.path, ROOT) }, q, skipDir = state.path)
+            // Only matches are checked for hidden folders, not the whole index.
+            searchFiles(entries, q, skipDir = state.path, include = if (showHidden) null else { e: FileEntry -> !isHiddenPath(e.path, ROOT) })
         }
     }
 

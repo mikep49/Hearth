@@ -3,6 +3,7 @@ package dev.hearth.casaos
 import dev.hearth.casaos.data.CasaException
 import dev.hearth.casaos.data.ImageRef
 import dev.hearth.casaos.data.ImageRegistry
+import dev.hearth.casaos.data.compareVersions
 import dev.hearth.casaos.data.currentTag
 import dev.hearth.casaos.data.isNoiseTag
 import dev.hearth.casaos.data.parseImageRef
@@ -82,6 +83,38 @@ class ImageRegistryTest {
         )
         // A LinuxServer build of a version is newer than the version itself.
         assertEquals(listOf("10.9.1-ls12", "10.9.1"), sortTagsNewestFirst(listOf("10.9.1", "10.9.1-ls12")))
+    }
+
+    @Test fun `versions compare their numbers as numbers, ignoring leading zeros`() {
+        assertTrue(compareVersions("10.10", "10.9") > 0)
+        assertTrue(compareVersions("v2", "v10") < 0)
+        assertEquals(0, compareVersions("1.02", "1.2"))
+        assertEquals(0, compareVersions("v1.2", "1.2"))
+        assertTrue(compareVersions("1.9-rc1", "1.9") < 0)
+        assertTrue(compareVersions("1.9", "1.9-rc1") > 0)
+        assertTrue(compareVersions("10.9.1-ls12", "10.9.1") > 0)
+        assertTrue(compareVersions("10.9.1-ls12", "10.9.1-ls9") > 0)
+        assertTrue(compareVersions("12345678901234567890", "9") > 0) // longer than a Long
+    }
+
+    @Test fun `sorting keeps channels, releases, pre-releases, builds and noise in their places`() {
+        val tags = listOf(
+            "1.2", "sha256-abc.sig", "stable", "1.02", "10.9.1", "1.9-rc1", "feat-x", "latest", "10.10",
+            "10.9.1-ls12", "amd64-1.0", "1.9", "edge", "10.9",
+        )
+        assertEquals(
+            listOf(
+                "latest", "edge", "stable",
+                "10.10", "10.9.1-ls12", "10.9.1", "10.9", "1.9", "1.2", "1.02",
+                "1.9-rc1",
+                "feat-x",
+                "sha256-abc.sig", "amd64-1.0",
+            ),
+            sortTagsNewestFirst(tags),
+        )
+        // Equal versions (1.2 and 1.02) keep the order they came in.
+        assertEquals(listOf("1.02", "1.2"), sortTagsNewestFirst(listOf("1.02", "1.2")))
+        assertEquals(emptyList<String>(), sortTagsNewestFirst(emptyList()))
     }
 
     // endregion

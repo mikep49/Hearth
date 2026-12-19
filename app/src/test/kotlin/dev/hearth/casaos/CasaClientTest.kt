@@ -495,8 +495,33 @@ class CasaClientTest {
     @Test fun `previews read only the start of a file`() = runTest {
         signedIn()
         server.enqueue(MockResponse().setBody("x".repeat(5000)))
-        assertEquals(100, client.readStart("/DATA/log.txt", 100).size)
-        assertEquals("/v1/file?path=%2FDATA%2Flog.txt", server.takeRequest().path)
+        assertEquals(100, client.readStart("/DATA/log.txt", 100).size) // a server that ignores the range is cut short
+        val req = server.takeRequest()
+        assertEquals("/v1/file?path=%2FDATA%2Flog.txt", req.path)
+        assertEquals("bytes=0-99", req.getHeader("Range"))
+        assertEquals("A1", req.getHeader("Authorization"))
+    }
+
+    @Test fun `previews take a partial reply as it comes`() = runTest {
+        signedIn()
+        server.enqueue(MockResponse().setResponseCode(206).setBody("hello"))
+        assertEquals("hello", client.readStart("/DATA/a.txt", 5).decodeToString())
+        assertEquals("bytes=0-4", server.takeRequest().getHeader("Range"))
+        server.enqueue(MockResponse().setResponseCode(206).setBody("hi")) // a file shorter than the range
+        assertEquals("hi", client.readStart("/DATA/b.txt", 1024).decodeToString())
+        assertEquals("bytes=0-1023", server.takeRequest().getHeader("Range"))
+    }
+
+    @Test fun `a preview of an empty file is empty, and errors say why`() = runTest {
+        signedIn()
+        server.enqueue(MockResponse().setResponseCode(416))
+        assertEquals(0, client.readStart("/DATA/empty.txt", 100).size)
+        server.enqueue(json("""{"message":"not found"}""", 404))
+        val e = assertThrows(CasaException.Server::class.java) { runTestBlocking { client.readStart("/DATA/gone.txt", 100) } }
+        assertEquals(404, e.code)
+        server.enqueue(json("{}", 401))                       // original request
+        server.enqueue(json("""{"message":"nope"}""", 401))   // refresh rejected
+        assertThrows(CasaException.Unauthorized::class.java) { runTestBlocking { client.readStart("/DATA/a.txt", 100) } }
     }
 
     @Test fun `reading from an offset asks for that range, signed in`() = runTest {

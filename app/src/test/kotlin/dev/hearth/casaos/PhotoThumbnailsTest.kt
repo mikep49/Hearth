@@ -14,6 +14,7 @@ import dev.hearth.casaos.data.isMetered
 import dev.hearth.casaos.data.previewCrop
 import dev.hearth.casaos.data.readJpegHead
 import dev.hearth.casaos.data.sharpEnough
+import dev.hearth.casaos.files.RecentKeys
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -296,4 +297,19 @@ class PhotoThumbnailsTest {
     }
 
     // endregion
+
+    @Test fun `photos remembered as having no preview are few, the least recently asked about dropped first`() {
+        val keys = RecentKeys(max = 2)
+        keys.remember("a")
+        keys.remember("b")
+        assertTrue("a" in keys) // asked about, so "b" is now the eldest
+        keys.remember("c")
+        assertTrue("a" in keys)
+        assertFalse("b" in keys)
+        assertTrue("c" in keys)
+        assertEquals(2, keys.size)
+        keys.forget("a")
+        assertFalse("a" in keys)
+        assertEquals(1, keys.size)
+    }
 }

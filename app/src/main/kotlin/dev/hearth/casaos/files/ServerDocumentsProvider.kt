@@ -59,6 +59,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -389,9 +390,14 @@ class ServerDocumentsProvider : DocumentsProvider() {
                 temp.delete()
             }
             if (file == fromPhoto) fromPreview.delete()
-            // Keep the newest few hundred; Android can also clear them when the phone runs low on space.
-            val all = dir.listFiles().orEmpty()
-            if (all.size > THUMBNAILS_KEPT) all.sortedBy { it.lastModified() }.take(all.size - THUMBNAILS_KEPT).forEach { it.delete() }
+            // Keep the newest few hundred, looking every so many saves rather than after each one; Android can also
+            // clear them when the phone runs low on space. Only the save that lands on the count looks, so two never do at once.
+            if (thumbnailsSaved.incrementAndGet() % THUMBNAILS_PRUNE_EVERY == 0) {
+                val all = dir.listFiles().orEmpty()
+                if (all.size > THUMBNAILS_KEPT) {
+                    all.map { it to it.lastModified() }.sortedBy { it.second }.take(all.size - THUMBNAILS_KEPT).forEach { it.first.delete() }
+                }
+            }
             return file
         } finally {
             photo.delete()
@@ -486,6 +492,10 @@ class ServerDocumentsProvider : DocumentsProvider() {
     companion object {
         private const val TAG = "HearthFiles"
         private const val THUMBNAILS_KEPT = 300
+        private const val THUMBNAILS_PRUNE_EVERY = 50
+
+        /** Thumbnails saved by this process; starts one short of a look so the first save after starting looks. */
+        private val thumbnailsSaved = AtomicInteger(THUMBNAILS_PRUNE_EVERY - 1)
 
         private val ROOT_COLUMNS = arrayOf(
             Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY, Root.COLUMN_ICON, Root.COLUMN_FLAGS,

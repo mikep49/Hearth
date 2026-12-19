@@ -58,4 +58,15 @@ class FileSortTest {
         assertTrue(isHiddenPath("/DATA/Media/.thumbs", "/DATA"))
         assertFalse(isHiddenPath("/DATA/Media/photo.jpg", "/DATA"))
     }
+
+    @Test fun `hidden paths match splitting the path into parts, for odd paths and roots`() {
+        fun old(path: String, root: String) = path.removePrefix(root).split('/').any { it.startsWith('.') }
+        val paths = listOf(
+            "", ".", "/", "//", ".hidden", "/.hidden", "a/.b/c", "a/b.c", "a/b./c", "/DATA", "/DATA/", "/DATA.x/y",
+            "/DATA/.config", "/DATA//.x", "/DATA/a..b", "/other/.x", "DATA/.x", "/DATA/x/.", "/DATA/x/", "/.DATA/x",
+        )
+        for (root in listOf("", "/", "/DATA", "/DATA/", ".", "/DATA/x", "/other")) for (path in paths) {
+            assertEquals("$path under $root", old(path, root), isHiddenPath(path, root))
+        }
+    }
 }

@@ -176,11 +176,22 @@ class PhotoThumbnailFetcher(
     }.getOrNull()
 
     private suspend fun make(want: Int): Fresh? {
-        if (thumbnail.download == ThumbnailDownload.Off) return null
+        when (thumbnail.download) {
+            ThumbnailDownload.Off -> return null
+            // Its start was read before and held no preview to use: reading it again would find none again.
+            ThumbnailDownload.Preview -> if (thumbnail.diskKey in noPreview) return null
+            // The whole photo may be had now, so what the start lacked no longer matters.
+            ThumbnailDownload.Whole -> noPreview.forget(thumbnail.diskKey)
+        }
         val dir = thumbnailPhotoDir(options.context).apply { mkdirs() }
         val photo = File.createTempFile("photo", null, dir)
         try {
-            val source = fetchThumbnailSource(http(), thumbnail.url, thumbnail.entry, want, thumbnail.download, photo) ?: return null
+            // A failed download throws, and isn't remembered: only an answer that held no preview is.
+            val source = fetchThumbnailSource(http(), thumbnail.url, thumbnail.entry, want, thumbnail.download, photo)
+            if (source == null) {
+                if (thumbnail.download == ThumbnailDownload.Preview) noPreview.remember(thumbnail.diskKey)
+                return null
+            }
             // Made a little bigger than this tile needs, so the same one does for the gallery and Files' bigger tiles.
             val drawn = drawThumbnail(source, maxOf(want, KEPT_PX)) ?: return null
             return Fresh(drawn.bitmap.thumbnailBytes(), Made(drawn.shorter, drawn.full))
@@ -214,10 +225,36 @@ class PhotoThumbnailFetcher(
     }
 
     private companion object {
+        /**
+         * Photos whose start held no preview to use, by [PhotoThumbnail.diskKey], so a photo changed on the server
+         * is looked at afresh. Kept in memory only, and few, so mobile data isn't spent reading them again each
+         * time they scroll back into view.
+         */
+        val noPreview = RecentKeys(max = 1000)
+
         /** For a request with no size, which Files and the gallery don't make. */
         const val DEFAULT_PX = 512
 
         /** The smallest a thumbnail drawn from a whole photo is kept: enough for a tile on a sharp phone screen. */
         const val KEPT_PX = 384
     }
+}
+
+/** Up to [max] keys, the least recently added or asked about dropped first to make room. Safe across threads. */
+internal class RecentKeys(private val max: Int) {
+    private val keys = object : LinkedHashMap<String, Unit>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?) = size > max
+    }
+
+    @Synchronized operator fun contains(key: String): Boolean = keys[key] != null
+
+    @Synchronized fun remember(key: String) {
+        keys[key] = Unit
+    }
+
+    @Synchronized fun forget(key: String) {
+        keys.remove(key)
+    }
+
+    @get:Synchronized val size: Int get() = keys.size
 }

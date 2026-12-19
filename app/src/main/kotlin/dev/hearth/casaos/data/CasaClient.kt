@@ -610,16 +610,23 @@ class CasaClient(
         return session.accessToken?.let { mapOf("Authorization" to it) }.orEmpty()
     }
 
-    /** Up to [maxBytes] from the start of a file, for previews. */
+    /**
+     * Up to [maxBytes] from the start of a file, for previews. Asks for just that range; if the server sends the
+     * whole file instead, reading stops at [maxBytes]. Stops when the caller is cancelled, so a preview that's
+     * closed stops downloading.
+     */
     suspend fun readStart(path: String, maxBytes: Int): ByteArray {
-        val call = http.newCall(Request.Builder().url(fileUrl(path)).build())
+        val req = Request.Builder().url(fileUrl(path)).apply { if (maxBytes > 0) header("Range", "bytes=0-${maxBytes - 1}") }.build()
+        val call = http.newCall(req)
         return withContext(Dispatchers.IO) {
             call.await().use { r ->
+                if (r.code == 416) return@withContext ByteArray(0) // an empty file has no first byte to ask for
                 checkStatus(r.code, null)
                 val out = java.io.ByteArrayOutputStream()
                 val buf = ByteArray(64 * 1024)
                 r.body.byteStream().use { input ->
                     while (out.size() < maxBytes) {
+                        ensureActive() // reading blocks, so a closed preview has to be noticed here
                         val n = reading { input.read(buf, 0, minOf(buf.size, maxBytes - out.size())) }
                         if (n < 0) break
                         out.write(buf, 0, n)

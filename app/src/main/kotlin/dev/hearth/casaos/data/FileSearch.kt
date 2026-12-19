@@ -1,5 +1,6 @@
 package dev.hearth.casaos.data
 
+import java.util.PriorityQueue
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -86,14 +87,26 @@ suspend fun walkFolders(
 
 /** Drops [paths] and everything inside them, after they're deleted on the server. */
 fun FileIndex.without(paths: Collection<String>): FileIndex {
-    val prefixes = paths.map { it.trimEnd('/') + "/" }
-    return copy(entries = entries.filter { e -> e.path !in paths && prefixes.none { e.path.startsWith(it) } })
+    if (paths.isEmpty()) return this
+    val exact = paths.toHashSet()
+    val folders = paths.mapTo(HashSet()) { it.trimEnd('/') }
+    return copy(entries = entries.filter { e -> e.path !in exact && !insideAny(e.path, folders) })
 }
 
 /** Leaves out entries inside a folder that's also in the list: copying, moving or deleting the folder covers them. */
 fun List<FileEntry>.withoutNested(): List<FileEntry> {
-    val folders = filter { it.isDir }.map { it.path.trimEnd('/') + "/" }
-    return filter { e -> folders.none { e.path.startsWith(it) } }
+    val folders = filter { it.isDir }.mapTo(HashSet()) { it.path.trimEnd('/') }
+    if (folders.isEmpty()) return toList()
+    return filter { e -> !insideAny(e.path, folders) }
+}
+
+/**
+ * Whether [path] starts with one of [folders] followed by '/', so it's inside it; one of [folders] itself
+ * isn't. [folders] don't end in '/', so "/" is "". Checks each folder above [path] rather than each of [folders].
+ */
+private fun insideAny(path: String, folders: Set<String>): Boolean {
+    val slash = path.lastIndexOf('/')
+    return slash >= 0 && atOrUnder(path.substring(0, slash), folders)
 }
 
 /** Follows a rename of [oldPath] to [newPath], including everything inside a renamed folder. */
@@ -116,27 +129,59 @@ data class SearchHits(val entries: List<FileEntry>, /** All matches, of which [e
 
 /**
  * Entries whose name contains [query], ignoring case: exact names first, then names that start with it,
- * folders before files, then shallower paths. Entries directly in [skipDir] are left out (they're shown already).
+ * folders before files, then shallower paths. Entries directly in [skipDir] are left out (they're shown already),
+ * and so are those [include] turns down.
  */
-fun searchFiles(entries: List<FileEntry>, query: String, skipDir: String? = null, limit: Int = 300): SearchHits {
+fun searchFiles(
+    entries: List<FileEntry>,
+    query: String,
+    skipDir: String? = null,
+    limit: Int = 300,
+    include: ((FileEntry) -> Boolean)? = null,
+): SearchHits {
     val q = query.trim()
     if (q.isEmpty()) return SearchHits(emptyList(), 0)
+    require(limit >= 0) { "Requested element count $limit is less than zero." }
     val skipPrefix = skipDir?.trimEnd('/')?.plus("/")
-    val matches = entries.filter { e ->
-        e.name.contains(q, ignoreCase = true) &&
-            (skipPrefix == null || !(e.path.startsWith(skipPrefix) && '/' !in e.path.substring(skipPrefix.length)))
-    }
-    val ranked = matches.sortedWith(
-        compareBy<FileEntry> {
-            when {
-                it.name.equals(q, ignoreCase = true) -> 0
-                it.name.startsWith(q, ignoreCase = true) -> 1
-                else -> 2
-            }
+    // Only the best [limit] are kept while counting the rest, so a common query over a big index isn't a full sort.
+    val best = PriorityQueue(maxOf(limit, 1), BY_RANK.reversed())
+    var total = 0
+    for (e in entries) {
+        if (!e.name.contains(q, ignoreCase = true)) continue
+        if (skipPrefix != null && e.path.startsWith(skipPrefix) && e.path.indexOf('/', skipPrefix.length) < 0) continue
+        if (include != null && !include(e)) continue
+        val hit = Hit(e, rank(e.name, q), total++)
+        if (best.size < limit) {
+            best.add(hit)
+        } else if (limit > 0 && BY_RANK.compare(hit, best.peek()) < 0) {
+            best.poll()
+            best.add(hit)
         }
-            .thenByDescending { it.isDir }
-            .thenBy { e -> e.path.count { it == '/' } }
-            .thenBy { it.path.lowercase() },
-    )
-    return SearchHits(ranked.take(limit), matches.size)
+    }
+    return SearchHits(best.sortedWith(BY_RANK).map { it.entry }, total)
+}
+
+private fun rank(name: String, q: String) = when {
+    name.equals(q, ignoreCase = true) -> 0
+    name.startsWith(q, ignoreCase = true) -> 1
+    else -> 2
+}
+
+/** A match with its sort keys worked out once, rather than on every comparison. */
+private class Hit(val entry: FileEntry, val rank: Int, /** Position among the matches: equal keys keep it. */ val order: Int) {
+    val depth = entry.path.count { it == '/' }
+    private var lower: String? = null
+    val lowerPath: String get() = lower ?: entry.path.lowercase().also { lower = it }
+}
+
+private val BY_RANK = Comparator<Hit> { a, b ->
+    when {
+        a.rank != b.rank -> a.rank.compareTo(b.rank)
+        a.entry.isDir != b.entry.isDir -> if (a.entry.isDir) -1 else 1
+        a.depth != b.depth -> a.depth.compareTo(b.depth)
+        else -> {
+            val byPath = a.lowerPath.compareTo(b.lowerPath)
+            if (byPath != 0) byPath else a.order.compareTo(b.order)
+        }
+    }
 }

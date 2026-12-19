@@ -21,8 +21,16 @@ data class FileSort(
 fun isHidden(name: String) = name.startsWith('.')
 
 /** True when [path] is hidden or inside a hidden folder below [root]. */
-fun isHiddenPath(path: String, root: String): Boolean =
-    path.removePrefix(root).split('/').any { isHidden(it) }
+fun isHiddenPath(path: String, root: String): Boolean {
+    // Same as splitting what follows [root] at '/' and checking each part, without building the parts.
+    val start = if (path.startsWith(root)) root.length else 0
+    var dot = path.indexOf('.', start)
+    while (dot >= 0) {
+        if (dot == start || path[dot - 1] == '/') return true
+        dot = path.indexOf('.', dot + 1)
+    }
+    return false
+}
 
 /**
  * The entries to show, in order. Folders always come first. Folders have no meaningful size, so sorting

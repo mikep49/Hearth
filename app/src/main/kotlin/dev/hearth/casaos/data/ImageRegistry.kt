@@ -112,11 +112,20 @@ private val VersionStart = Regex("^[vV]?\\d")
  * then noise.
  */
 fun sortTagsNewestFirst(tags: List<String>): List<String> =
-    tags.sortedWith(
-        compareBy<String> { tagGroup(it) }
-            .thenBy { it != "latest" }
-            .thenComparator { a, b -> if (tagGroup(a) == 0) a.compareTo(b) else -compareVersions(a, b) },
-    )
+    // Each tag is classified and split into chunks once, not again on every comparison the sort makes.
+    tags.map(::TagSortKey).sortedWith(TagSortOrder).map { it.tag }
+
+private class TagSortKey(val tag: String) {
+    val group = tagGroup(tag)
+    val notLatest = tag != "latest"
+    /** Only versions are compared chunk by chunk; channel names are compared as plain text. */
+    val chunks: List<VersionPart>? = if (group == 0) null else versionParts(tag)
+}
+
+private val TagSortOrder: Comparator<TagSortKey> =
+    compareBy<TagSortKey> { it.group }
+        .thenBy { it.notLatest }
+        .thenComparator { a, b -> if (a.group == 0) a.tag.compareTo(b.tag) else -compareVersionParts(a.chunks!!, b.chunks!!) }
 
 private fun tagGroup(tag: String): Int = when {
     isNoiseTag(tag) -> 4
@@ -135,22 +144,31 @@ private val PreReleaseAnywhere = Regex("""(?i)(rc|alpha|beta|pre|preview|dev|sna
  * Compares tags chunk by chunk, numbers numerically: `1.9` < `1.10`, `v2` < `v10`. A longer tag is newer
  * (`10.9.1-ls12` is a later build of `10.9.1`) unless the extra part marks a pre-release (`1.9-rc1` < `1.9`).
  */
-fun compareVersions(a: String, b: String): Int {
-    val x = VersionChunk.findAll(a.removePrefix("v").removePrefix("V")).map { it.value }.toList()
-    val y = VersionChunk.findAll(b.removePrefix("v").removePrefix("V")).map { it.value }.toList()
+fun compareVersions(a: String, b: String): Int = compareVersionParts(versionParts(a), versionParts(b))
+
+/** One run of digits or of non-digits in a tag. A number also keeps its digits without leading zeros. */
+private class VersionPart(val text: String) {
+    val significant: String? = if (text[0].isDigit()) text.trimStart('0') else null
+}
+
+private fun versionParts(tag: String): List<VersionPart> =
+    VersionChunk.findAll(tag.removePrefix("v").removePrefix("V")).map { VersionPart(it.value) }.toList()
+
+private fun compareVersionParts(x: List<VersionPart>, y: List<VersionPart>): Int {
     for (i in 0 until minOf(x.size, y.size)) {
         val p = x[i]
         val q = y[i]
-        val c = if (p[0].isDigit() && q[0].isDigit()) {
-            val byLength = p.trimStart('0').length.compareTo(q.trimStart('0').length)
-            if (byLength != 0) byLength else p.trimStart('0').compareTo(q.trimStart('0'))
+        val c = if (p.significant != null && q.significant != null) {
+            val byLength = p.significant.length.compareTo(q.significant.length)
+            if (byLength != 0) byLength else p.significant.compareTo(q.significant)
         } else {
-            p.compareTo(q)
+            p.text.compareTo(q.text)
         }
         if (c != 0) return c
     }
     if (x.size == y.size) return 0
-    val longerIsPreRelease = PreRelease.containsMatchIn((if (x.size > y.size) x else y).drop(minOf(x.size, y.size)).joinToString(""))
+    val longer = if (x.size > y.size) x else y
+    val longerIsPreRelease = PreRelease.containsMatchIn(longer.subList(minOf(x.size, y.size), longer.size).joinToString("") { it.text })
     return if ((x.size > y.size) != longerIsPreRelease) 1 else -1
 }
 

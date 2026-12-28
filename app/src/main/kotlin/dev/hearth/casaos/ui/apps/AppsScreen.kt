@@ -1,6 +1,5 @@
 package dev.hearth.casaos.ui.apps
 
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
@@ -72,7 +71,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -110,6 +108,7 @@ import dev.hearth.casaos.ui.components.SearchField
 import dev.hearth.casaos.ui.components.StatusDot
 import dev.hearth.casaos.ui.components.adaptiveColumns
 import dev.hearth.casaos.ui.components.groupShape
+import dev.hearth.casaos.ui.components.openInBrowser
 import dev.hearth.casaos.ui.theme.hearth
 import dev.hearth.casaos.ui.web.rememberCreateApp
 import kotlinx.coroutines.delay
@@ -566,9 +565,7 @@ private fun AppSheet(
                         haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                         when (openAppsIn) {
                             OpenAppsIn.Hearth -> onOpenInHearth(webUrl)
-                            OpenAppsIn.Browser -> context.startActivity(
-                                Intent(Intent.ACTION_VIEW, webUrl.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
+                            OpenAppsIn.Browser -> context.openInBrowser(webUrl)
                         }
                     },
                     enabled = app.state == AppState.Running,

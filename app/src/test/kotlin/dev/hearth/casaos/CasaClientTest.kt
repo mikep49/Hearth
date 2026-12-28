@@ -8,6 +8,7 @@ import dev.hearth.casaos.data.TokenDto
 import dev.hearth.casaos.data.TrashItem
 import dev.hearth.casaos.data.TrashRefusal
 import dev.hearth.casaos.data.ServerOperation
+import dev.hearth.casaos.data.uploadMeasured
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -269,6 +270,7 @@ class CasaClientTest {
     }
 
     private val ok = """{"success":200,"message":"ok","data":null}"""
+    private val mb = 1024 * 1024
 
     @Test fun `file actions send what the CasaOS and ReCasaOS dashboards send`() = runTest {
         signedIn()
@@ -462,6 +464,144 @@ class CasaClientTest {
         assertEquals("nothing else should be in flight when the last chunk arrives", 0, busyAtLast.get())
         assertEquals(size.toLong(), progress.last())
         assertEquals(progress.sorted(), progress)
+    }
+
+    private class SentChunk(val number: Int, val of: Int, val size: Int, val totalSize: Long)
+
+    /** Has the server accept every chunk of an upload, and lists them as they arrive. */
+    private fun acceptChunks(): List<SentChunk> {
+        val sent = java.util.concurrent.CopyOnWriteArrayList<SentChunk>()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                sent += SentChunk(
+                    number = formField(body, "chunkNumber")!!.toInt(),
+                    of = formField(body, "totalChunks")!!.toInt(),
+                    size = formField(body, "currentChunkSize")!!.toInt(),
+                    totalSize = formField(body, "totalSize")!!.toLong(),
+                )
+                return json(ok)
+            }
+        }
+        return sent
+    }
+
+    /** Uploads [actual] bytes as if they were [declared], and checks that it fails without the server joining a file. */
+    private fun assertWrongSize(declared: Long, actual: Int) {
+        val sent = acceptChunks()
+        assertThrows("$actual bytes declared as $declared", CasaException.WrongSize::class.java) {
+            runTestBlocking { client.upload("/DATA", "a.bin", declared, ByteArray(actual).inputStream()) }
+        }
+        assertTrue("$actual bytes declared as $declared sent the last chunk", sent.none { it.number == it.of })
+    }
+
+    @Test fun `an upload longer than its size fails before the last chunk`() = runTest {
+        signedIn()
+        assertWrongSize(declared = 0, actual = 3 * mb)
+        assertWrongSize(declared = 0, actual = 1)
+        assertWrongSize(declared = 1000, actual = 1001)
+        assertWrongSize(declared = mb + 10L, actual = mb + 11)
+        // The last chunk is full here, so only looking past it shows there's more.
+        assertWrongSize(declared = mb.toLong(), actual = mb + 1)
+        assertWrongSize(declared = 2L * mb, actual = 3 * mb)
+    }
+
+    @Test fun `an upload shorter than its size fails before the last chunk`() = runTest {
+        signedIn()
+        assertWrongSize(declared = 3L * mb, actual = 1000)
+        assertWrongSize(declared = 3L * mb, actual = 0)
+        // Ends in the middle chunk, right after it, and in the last one.
+        assertWrongSize(declared = 2L * mb + 10, actual = mb + 5)
+        assertWrongSize(declared = 2L * mb + 10, actual = 2 * mb)
+        assertWrongSize(declared = 2L * mb + 10, actual = 2 * mb + 9)
+        assertWrongSize(declared = 2L * mb, actual = 2 * mb - 1)
+    }
+
+    @Test fun `an upload with an impossible size fails`() = runTest {
+        signedIn()
+        assertWrongSize(declared = -1, actual = 0)
+        assertWrongSize(declared = -1, actual = 10)
+        assertWrongSize(declared = Long.MAX_VALUE, actual = 10)
+    }
+
+    @Test fun `an upload that fills its last chunk exactly is sent whole`() = runTest {
+        signedIn()
+        val sent = acceptChunks()
+        client.upload("/DATA", "a.bin", 2L * mb, ByteArray(2 * mb).inputStream())
+        assertEquals(listOf(1, 2), sent.map { it.number })
+        assertEquals(listOf(2, 2), sent.map { it.of })
+        assertEquals(listOf(mb, mb), sent.map { it.size })
+    }
+
+    @Test fun `an empty file is uploaded as one empty chunk`() = runTest {
+        signedIn()
+        val sent = acceptChunks()
+        client.upload("/DATA", "empty.txt", 0, ByteArray(0).inputStream())
+        val chunk = sent.single()
+        assertEquals(listOf(1, 1, 0), listOf(chunk.number, chunk.of, chunk.size))
+        assertEquals(0L, chunk.totalSize)
+    }
+
+    @Test fun `a file with the right size is read only once`() = runTest {
+        signedIn()
+        val sent = acceptChunks()
+        var opened = 0
+        client.uploadMeasured("/DATA", "a.bin", 1000) { opened++; ByteArray(1000).inputStream() }
+        assertEquals(1, opened)
+        assertEquals(1000L, sent.single().totalSize)
+    }
+
+    @Test fun `a file with no size or a size of 0 is measured before it's uploaded`() = runTest {
+        signedIn()
+        for (reported in listOf(-1L, 0L)) {
+            val sent = acceptChunks()
+            var opened = 0
+            client.uploadMeasured("/DATA", "a.bin", reported) { opened++; ByteArray(mb + 7).inputStream() }
+            assertEquals(2, opened)
+            assertEquals(listOf(mb, 7), sent.map { it.size })
+            assertTrue(sent.all { it.totalSize == mb + 7L })
+        }
+    }
+
+    @Test fun `a file with the wrong size is measured and uploaded again`() = runTest {
+        signedIn()
+        for (reported in listOf(1000L, 3L * mb)) {
+            val sent = acceptChunks()
+            var opened = 0
+            val progress = mutableListOf<Pair<Long, Long>>()
+            client.uploadMeasured("/DATA", "a.bin", reported, { done, total -> progress += done to total }) {
+                opened++
+                ByteArray(mb + 7).inputStream()
+            }
+            assertEquals(3, opened)
+            val joined = sent.single { it.number == it.of }
+            assertEquals(mb + 7L, joined.totalSize)
+            assertEquals(listOf(mb, 7), sent.filter { it.totalSize == mb + 7L }.map { it.size })
+            // Starts over with the total unknown, then counts up to the real size.
+            val again = progress.drop(progress.indexOf(0L to -1L))
+            assertEquals(listOf(0L to -1L, mb.toLong() to mb + 7L, mb + 7L to mb + 7L), again)
+        }
+    }
+
+    @Test fun `a file that keeps growing fails after one more try`() = runTest {
+        signedIn()
+        val sent = acceptChunks()
+        var opened = 0
+        assertThrows(CasaException.WrongSize::class.java) {
+            runTestBlocking { client.uploadMeasured("/DATA", "a.log", 1000) { opened++; ByteArray(1000 + opened).inputStream() } }
+        }
+        assertEquals(3, opened)
+        assertEquals(0, sent.size)
+    }
+
+    @Test fun `an upload the server refuses isn't tried again`() = runTest {
+        signedIn()
+        server.enqueue(json("""{"success":500,"message":"disk full"}"""))
+        var opened = 0
+        assertThrows(CasaException.Server::class.java) {
+            runTestBlocking { client.uploadMeasured("/DATA", "a.bin", 10) { opened++; ByteArray(10).inputStream() } }
+        }
+        assertEquals(1, opened)
     }
 
     @Test fun `installing fetches the store's compose file and posts it back`() = runTest {

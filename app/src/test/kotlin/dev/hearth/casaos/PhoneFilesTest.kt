@@ -1,5 +1,6 @@
 package dev.hearth.casaos
 
+import dev.hearth.casaos.data.OutgoingFile
 import dev.hearth.casaos.data.createSharedFile
 import dev.hearth.casaos.data.pruneSharedFiles
 import org.junit.Assert.assertEquals
@@ -87,5 +88,13 @@ class PhoneFilesTest {
 
         assertEquals("recent logs", recentLog.readText())
         assertFalse(expiredLog.exists())
+    }
+
+    @Test fun `a shared file can be read from its start again after a reader is closed`() {
+        val file = temporaryFolder.newFile("shared.txt").apply { writeText("contents") }
+        OutgoingFile("shared.txt", 3, file.inputStream()).use { outgoing ->
+            assertEquals("contents", outgoing.fromStart().use { it.readBytes().decodeToString() })
+            assertEquals("contents", outgoing.fromStart().use { it.readBytes().decodeToString() })
+        }
     }
 }

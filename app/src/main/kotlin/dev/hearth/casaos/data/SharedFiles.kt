@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -53,8 +54,22 @@ internal fun acceptsSharedLink(scheme: String?, authority: String?, ownPackage: 
 /** One shared item as the share screen lists it. [size] is -1 when the other app doesn't say. */
 data class SharedFile(val name: String, val size: Long, val uri: Uri? = null, val text: String? = null)
 
-/** A shared item opened and ready to upload: exactly [size] bytes from [input]. */
-class OutgoingFile(val name: String, val size: Long, val input: InputStream) : Closeable {
+/**
+ * A shared item opened and ready to upload. [size] is what the phone says, which can be wrong for a file its app
+ * is still writing.
+ */
+class OutgoingFile(val name: String, val size: Long, private val input: FileInputStream) : Closeable {
+    /**
+     * The contents from the first byte, however much was read before. Goes back in the file that's already open,
+     * since its link may not be readable any more, so closing what this returns leaves the file open.
+     */
+    fun fromStart(): InputStream {
+        input.channel.position(0)
+        return object : FilterInputStream(input) {
+            override fun close() = Unit
+        }
+    }
+
     override fun close() {
         runCatching { input.close() }
     }

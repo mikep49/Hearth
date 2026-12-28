@@ -309,16 +309,26 @@ class CasaClient(
 
     /**
      * Whether the server keeps what's deleted in a trash for a while, as ReCasaOS does. Asked once per server.
-     * False when it can't be asked right now, without remembering that, so the next delete asks again.
+     * False when it can't be asked right now, without remembering that, so the next delete asks again. So only
+     * for a delete the user is asked about when this is false; any other needs [checkTrash].
      */
     suspend fun hasTrash(): Boolean {
         val base = session.baseUrl ?: return false
         trashKnown?.let { (server, has) -> if (server == base) return has }
         return try {
-            isReCasaOS().also { trashKnown = base to it }
+            checkTrash()
         } catch (e: CasaException) {
             false
         }
+    }
+
+    /**
+     * Like [hasTrash], but fails when the server can't be asked, and asks every time: an answer from before the
+     * server changed between CasaOS and ReCasaOS would turn a move to the trash into a delete for good.
+     */
+    suspend fun checkTrash(): Boolean {
+        val base = session.baseUrl ?: throw CasaException.Unauthorized()
+        return isReCasaOS().also { trashKnown = base to it }
     }
 
     /**
@@ -442,7 +452,9 @@ class CasaClient(
     /**
      * Uploads a file into the folder [dir], the way the dashboard's uploader does: in chunks, so a large video
      * doesn't need one huge request, and the server joins them once the last one arrives. An existing file with
-     * the same name is replaced. [size] must be the exact length of [input].
+     * the same name is replaced. [size] must be the exact length of [input]: if it isn't, this throws
+     * [CasaException.WrongSize] before the last chunk goes, so the server never joins a file with its end
+     * missing, nor puts one in place of a good file. [uploadMeasured] is for a size that may be wrong.
      *
      * Up to [UPLOAD_PARALLEL] chunks are on their way at once, so a slow round trip (Tailscale, mobile data)
      * doesn't leave the connection idle between chunks. The last chunk goes alone, after all the others have
@@ -457,11 +469,12 @@ class CasaClient(
         input: InputStream,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ) {
-        val totalChunks = if (size <= 0) 1 else ((size + UPLOAD_CHUNK - 1) / UPLOAD_CHUNK).toInt()
+        // An empty file is still one chunk. Kept as a Long, since a wrong size can be any number at all.
+        val totalChunks = (size / UPLOAD_CHUNK + if (size % UPLOAD_CHUNK > 0) 1 else 0).coerceAtLeast(1)
         val identifier = "$size-" + name.replace(Regex("[^0-9A-Za-z_-]"), "")
         val octets = "application/octet-stream".toMediaType()
 
-        suspend fun send(chunk: Int, buf: ByteArray, len: Int) {
+        suspend fun send(chunk: Long, buf: ByteArray, len: Int) {
             val form = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
                 .addFormDataPart("chunkNumber", chunk.toString())
                 .addFormDataPart("chunkSize", UPLOAD_CHUNK.toString())
@@ -489,7 +502,11 @@ class CasaClient(
                 val buf = pool.tryReceive().getOrNull()
                     ?: if (made < UPLOAD_PARALLEL) ByteArray(UPLOAD_CHUNK).also { made++ } else pool.receive()
                 val len = readChunk(input, buf)
+                val expected = minOf(UPLOAD_CHUNK.toLong(), size - (chunk - 1) * UPLOAD_CHUNK)
+                if (len.toLong() != expected) throw CasaException.WrongSize()
                 if (chunk == totalChunks) {
+                    // A chunk that isn't full already ran into the end of the stream. After a full one, look.
+                    if (len == buf.size && !atEnd(input)) throw CasaException.WrongSize()
                     sending.joinAll()
                     send(chunk, buf, len)
                     sent += len
@@ -522,6 +539,8 @@ class CasaClient(
         }
         len
     }
+
+    private suspend fun atEnd(input: InputStream): Boolean = withContext(Dispatchers.IO) { input.read() < 0 }
 
     /** Uploads wait for the server to write each chunk to disk, which can be slow on a busy USB drive. */
     private val uploads: OkHttpClient by lazy { http.newBuilder().writeTimeout(2, TimeUnit.MINUTES).readTimeout(2, TimeUnit.MINUTES).build() }
@@ -565,8 +584,19 @@ class CasaClient(
         return "ReCasaOS" + (release?.takeIf { it.isNotEmpty() } ?: version())?.let { " $it" }.orEmpty()
     }
 
-    /** ReCasaOS's sign-in status also says where the first account is made (`first_admin`); CasaOS's doesn't. */
-    private suspend fun isReCasaOS(): Boolean = (get("v1", "users", "status") as? JsonObject)?.containsKey("first_admin") == true
+    /**
+     * ReCasaOS's sign-in status also says where the first account is made (`first_admin`); CasaOS's doesn't. An
+     * answer that isn't a sign-in status, such as a proxy's own page, says nothing either way, so it's an error.
+     */
+    private suspend fun isReCasaOS(): Boolean {
+        val status = get("v1", "users", "status") as? JsonObject
+        return when {
+            status == null -> throw CasaException.Parse("Unexpected response from server")
+            "first_admin" in status -> true
+            "initialized" in status -> false
+            else -> throw CasaException.Parse("Unexpected response from server")
+        }
+    }
 
     suspend fun power(action: PowerAction) {
         execute(http, request("v1", "sys", "state", action.wire).put(ByteArray(0).toRequestBody(null)).build())

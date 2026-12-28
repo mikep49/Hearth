@@ -113,6 +113,7 @@ import dev.hearth.casaos.ui.components.IconTile
 import dev.hearth.casaos.ui.components.ScreenHeader
 import dev.hearth.casaos.ui.components.StatusDot
 import dev.hearth.casaos.ui.components.readableWidth
+import dev.hearth.casaos.ui.components.tryLaunch
 import dev.hearth.casaos.ui.theme.hearth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -866,7 +867,10 @@ private fun KeyImportDialog(import: KeyImport, onImport: (text: String, passphra
                     shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
                 )
-                OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Choose a file") }
+                OutlinedButton(
+                    onClick = { if (!picker.tryLaunch(arrayOf("*/*"))) fileError = "No app on this phone can choose files. Paste the key instead." },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Choose a file") }
                 OutlinedTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },

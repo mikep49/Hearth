@@ -105,6 +105,7 @@ import dev.hearth.casaos.data.looksSecret
 import dev.hearth.casaos.data.normalized
 import dev.hearth.casaos.data.parseAppSettings
 import dev.hearth.casaos.data.validate
+import dev.hearth.casaos.data.webAddress
 import dev.hearth.casaos.ui.components.AppIcon
 import dev.hearth.casaos.ui.components.EmptyState
 import dev.hearth.casaos.ui.components.CardPadding
@@ -427,10 +428,9 @@ private fun AppSection(app: AppInfoSettings, editing: Boolean, enabled: Boolean,
                 }
             }
             ValueRow("Icon URL", app.icon, mono = true)
-            val path = if (app.path.isEmpty() || app.path.startsWith("/")) app.path else "/${app.path}"
             ValueRow(
                 "Web UI",
-                if (app.port.isEmpty()) "" else "${app.scheme}://${app.hostname.ifEmpty { serverHost }}:${app.port}$path",
+                webAddress(app.scheme, app.hostname, app.port, app.path, serverHost).orEmpty(),
                 mono = true,
                 empty = "None",
             )

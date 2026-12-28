@@ -1,8 +1,13 @@
 package dev.hearth.casaos.ui.lock
 
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
@@ -42,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
@@ -51,17 +57,33 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import dev.hearth.casaos.HomeActivity
 import dev.hearth.casaos.data.AppLock
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.flow.first
+import dev.hearth.casaos.ui.components.tryLaunch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.UUID
 
 /**
  * Asks the phone to confirm it's the owner: fingerprint or face, or the phone's PIN, pattern or password.
  * [onError] gets a message to show, or null when the person just cancelled.
+ *
+ * [onLeave] is called if the asking is done by a screen of the phone's own, as on Android 10, rather than over
+ * Hearth. Hearth goes to the back meanwhile, and returns to the front once that screen has closed.
  */
-fun FragmentActivity.confirmOwner(title: String, subtitle: String?, onSuccess: () -> Unit, onError: (String?) -> Unit = {}) {
+fun FragmentActivity.confirmOwner(
+    title: String,
+    subtitle: String?,
+    onSuccess: () -> Unit,
+    onError: (String?) -> Unit = {},
+    onLeave: () -> Unit = {},
+) {
+    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+        confirmOnPhonesScreen(title, subtitle, onSuccess, onError, onLeave)
+        return
+    }
     val callback = object : BiometricPrompt.AuthenticationCallback() {
         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onSuccess()
         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -81,19 +103,107 @@ fun FragmentActivity.confirmOwner(title: String, subtitle: String?, onSuccess: (
 }
 
 /**
+ * [confirmOwner] for Android 10. Its BiometricPrompt opens the PIN page as a screen of its own and then loses the
+ * answer, since the prompt is cancelled when Hearth goes to the back. This asks for the same page directly, which
+ * offers the fingerprint first if there is one, and gets the answer as an activity result.
+ */
+private fun FragmentActivity.confirmOnPhonesScreen(
+    title: String,
+    subtitle: String?,
+    onSuccess: () -> Unit,
+    onError: (String?) -> Unit,
+    onLeave: () -> Unit,
+) {
+    @Suppress("DEPRECATION") // Its replacement is the BiometricPrompt that doesn't work here.
+    val ask = getSystemService(KeyguardManager::class.java).createConfirmDeviceCredentialIntent(title, subtitle)
+    if (ask == null) {
+        onError("Set up a screen lock on your phone first")
+        return
+    }
+    lateinit var launcher: ActivityResultLauncher<Intent>
+    // A new key each time, so an answer that never found its way back can't be taken for the next one's.
+    launcher = activityResultRegistry.register("confirmOwner ${UUID.randomUUID()}", ActivityResultContracts.StartActivityForResult()) {
+        launcher.unregister()
+        if (it.resultCode == Activity.RESULT_OK) onSuccess() else onError(null)
+    }
+    if (launcher.tryLaunch(ask)) onLeave() else {
+        launcher.unregister()
+        onError("Your phone's lock screen didn't open")
+    }
+}
+
+/** When a lock screen asks by itself: once each time Hearth comes to the front, but not on return from the asking. */
+internal class AskOnReturn {
+    private var fresh = true
+    private var asking = false
+
+    /** The phone's own screen is about to do the asking, so Hearth's next return is from there. */
+    fun onLeave() {
+        asking = true
+    }
+
+    /** Whether to ask now that Hearth is in [state]. To be called with each new one. */
+    fun shouldAsk(state: Lifecycle.State): Boolean {
+        if (!state.isAtLeast(Lifecycle.State.STARTED)) fresh = true
+        if (!state.isAtLeast(Lifecycle.State.RESUMED)) return false
+        val ask = fresh && !asking
+        fresh = false
+        asking = false
+        return ask
+    }
+}
+
+/**
  * How many parts with a lock of their own that's turned on are on screen, counted by each [PartLockGate] for the
  * [LockGate] around it. Only [LockGate] tells Android whether to keep the screen out of Recents, so the two
  * can't undo each other.
  */
 private val LocalGuardedPartsShown = compositionLocalOf<MutableIntState> { error("PartLockGate must be inside LockGate") }
 
-/** Draws [content], covered by a lock screen while [lock] is locked. The content stays alive underneath. */
+/** The windows over the activity's own, which the [LockGate] and any [PartLockGate] in it hide while locked. Null outside an activity. */
+private val LocalLockedWindows = compositionLocalOf<LockedWindows?> { error("PartLockGate must be inside LockGate") }
+
+/** Hides dialogs, sheets, menus and other windows over the activity's own while [lock] is locked. */
+@Composable
+private fun HideWindowsWhileLocked(lock: AppLock, windows: LockedWindows?) {
+    DisposableEffect(lock, windows) {
+        val gate = Any()
+        // Not through the composition, which hears of the lock a moment later: on Main.immediate this runs as part
+        // of locking, which is while Hearth is coming back to the front and before Android has drawn any of it.
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        if (windows != null) scope.launch { lock.locked.collect { if (it) windows.lock(gate) else windows.unlock(gate) } }
+        onDispose {
+            scope.cancel()
+            windows?.unlock(gate)
+        }
+    }
+}
+
+/**
+ * For what a lock screen covers: hides it from screen readers, and from a hardware keyboard, whose Tab and arrow
+ * keys would otherwise walk on from the lock screen into it, and Enter press its buttons unseen. Such a key does
+ * nothing there but go back to [lockScreen]. The phone's own keys, such as Back and volume, work as usual.
+ */
+internal fun Modifier.behindLock(lockScreen: FocusRequester): Modifier = this
+    .onPreviewKeyEvent { event ->
+        if (event.nativeKeyEvent.isSystem) return@onPreviewKeyEvent false
+        runCatching { lockScreen.requestFocus() }
+        true
+    }
+    .clearAndSetSemantics {}
+
+/**
+ * Draws [content], covered by a lock screen while [lock] is locked. The content stays alive underneath, and its
+ * dialogs, sheets and menus stay open but out of sight.
+ */
 @Composable
 fun LockGate(lock: AppLock, content: @Composable () -> Unit) {
     val locked by lock.locked.collectAsStateWithLifecycle()
     val enabled by lock.enabled.collectAsStateWithLifecycle()
     val activity = LocalActivity.current
     val guardedPartsShown = remember { mutableIntStateOf(0) }
+    val windows = remember(activity) { activity?.let(::lockedWindows) }
+    val lockScreen = remember { FocusRequester() }
 
     // Keeps Hearth's screens out of the Recents thumbnail while the lock is on, or while what's on screen is a
     // part with a lock of its own (Android 13+). Read when this runs, not when it was composed: a part that
@@ -104,13 +214,14 @@ fun LockGate(lock: AppLock, content: @Composable () -> Unit) {
         }
     }
 
-    CompositionLocalProvider(LocalGuardedPartsShown provides guardedPartsShown) {
+    CompositionLocalProvider(LocalGuardedPartsShown provides guardedPartsShown, LocalLockedWindows provides windows) {
         Box(Modifier.fillMaxSize()) {
-            // Hidden from screen readers too while locked.
-            Box(Modifier.fillMaxSize().then(if (locked) Modifier.clearAndSetSemantics {} else Modifier)) { content() }
-            if (locked) LockScreen(lock, "Hearth is locked", "Unlock Hearth")
+            Box(Modifier.fillMaxSize().then(if (locked) Modifier.behindLock(lockScreen) else Modifier)) { content() }
+            if (locked) LockScreen(lock, lockScreen, "Hearth is locked", "Unlock Hearth")
         }
     }
+    // After the content, so a dialog it opens right away is there to be hidden.
+    HideWindowsWhileLocked(lock, windows)
 }
 
 /**
@@ -118,10 +229,17 @@ fun LockGate(lock: AppLock, content: @Composable () -> Unit) {
  * unlocked, and the part locks again when it's closed. If it locks while open (after time away from Hearth),
  * the content stays alive underneath, so a shell or a page isn't lost.
  *
+ * Only the part's own area is covered, but every dialog, sheet and menu over the activity is hidden while it's
+ * locked: a window doesn't say which part opened it. So nothing around a locked part, nor its [lockedPage],
+ * should open one.
+ *
  * [name] is what's locked ("Terminal", an app's name). [appLock] is the lock in front of all of Hearth:
  * unlocking that while this part is in front unlocks it too, so nobody is asked twice in a row.
  * [onBack] is what Back does while locked; null leaves it to whatever is underneath.
  * [lockedPage], when given, stands in for the usual lock screen, and then nothing asks until that page does.
+ *
+ * A part drawn over other content has to keep keys and screen readers from that too while it's locked: put
+ * [behindLock] on it, with the same [lockScreen].
  */
 @Composable
 fun PartLockGate(
@@ -131,6 +249,7 @@ fun PartLockGate(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     lockedPage: LockedPage? = null,
+    lockScreen: FocusRequester = remember { FocusRequester() },
     content: @Composable () -> Unit,
 ) {
     val locked by lock.locked.collectAsStateWithLifecycle()
@@ -153,9 +272,10 @@ fun PartLockGate(
     }
 
     Box(modifier) {
-        if (opened) Box(Modifier.fillMaxSize().then(if (locked) Modifier.clearAndSetSemantics {} else Modifier)) { content() }
-        if (locked) LockScreen(lock, "$name is locked", "Unlock $name", appLock, onBack, lockedPage)
+        if (opened) Box(Modifier.fillMaxSize().then(if (locked) Modifier.behindLock(lockScreen) else Modifier)) { content() }
+        if (locked) LockScreen(lock, lockScreen, "$name is locked", "Unlock $name", appLock, onBack, lockedPage)
     }
+    HideWindowsWhileLocked(lock, LocalLockedWindows.current)
 }
 
 /**
@@ -166,13 +286,14 @@ fun PartLockGate(
 typealias LockedPage = @Composable (error: String?, unlock: (then: () -> Unit) -> Unit) -> Unit
 
 /**
- * The page covering what [lock] guards. [behind] is Hearth's own lock when this one is for a part of Hearth:
- * it asks first, and its answer counts here too. [page] is drawn in place of the padlock and its button, and
- * does the asking itself.
+ * The page covering what [lock] guards. [focus] is for giving it the keyboard's focus. [behind] is Hearth's own
+ * lock when this one is for a part of Hearth: it asks first, and its answer counts here too. [page] is drawn in
+ * place of the padlock and its button, and does the asking itself.
  */
 @Composable
 private fun LockScreen(
     lock: AppLock,
+    focus: FocusRequester,
     heading: String,
     prompt: String,
     behind: AppLock? = null,
@@ -182,16 +303,26 @@ private fun LockScreen(
     val activity = LocalActivity.current as? FragmentActivity
     val owner = LocalLifecycleOwner.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val focus = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
     val waiting = behind?.locked?.collectAsStateWithLifecycle()?.value ?: false
     var waited by remember { mutableStateOf(waiting) }
     val asksItself = page == null
+    val askOnReturn = remember(owner) { AskOnReturn() }
 
     fun ask(then: () -> Unit = {}) {
         val a = activity ?: return
         error = null
-        a.confirmOwner(prompt, null, onSuccess = { lock.unlock(); then() }, onError = { error = it })
+        a.confirmOwner(
+            prompt, null,
+            onSuccess = {
+                // Hearth may have locked itself while the phone's own screen was asking. This answers that too.
+                behind?.unlock()
+                lock.unlock()
+                then()
+            },
+            onError = { error = it },
+            onLeave = askOnReturn::onLeave,
+        )
     }
 
     // Takes focus and the keyboard from whatever was being typed into (the terminal, a form).
@@ -210,10 +341,9 @@ private fun LockScreen(
             return@LaunchedEffect
         }
         if (!asksItself) return@LaunchedEffect
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            owner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
-            ask()
-            awaitCancellation()
+        owner.lifecycle.currentStateFlow.collect {
+            // Still locked: an answer that came just before may have unlocked it without this page being gone yet.
+            if (askOnReturn.shouldAsk(it) && lock.locked.value) ask()
         }
     }
     // Back leaves a locked Hearth, except as the home screen, which has nowhere to go.

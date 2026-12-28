@@ -69,11 +69,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -104,6 +104,7 @@ import dev.hearth.casaos.ui.apps.AppsViewModel
 import dev.hearth.casaos.ui.apps.StoreScreen
 import dev.hearth.casaos.ui.apps.StoreViewModel
 import dev.hearth.casaos.ui.components.ClearOfCutout
+import dev.hearth.casaos.ui.components.openInBrowser
 import dev.hearth.casaos.ui.connect.ConnectScreen
 import dev.hearth.casaos.ui.connect.ConnectViewModel
 import dev.hearth.casaos.ui.dashboard.DashboardScreen
@@ -114,6 +115,7 @@ import dev.hearth.casaos.ui.files.FilesViewModel
 import dev.hearth.casaos.ui.lock.LockGate
 import dev.hearth.casaos.ui.lock.LockedPage
 import dev.hearth.casaos.ui.lock.PartLockGate
+import dev.hearth.casaos.ui.lock.behindLock
 import dev.hearth.casaos.ui.servers.ServerSheet
 import dev.hearth.casaos.ui.settings.SavedLoginsScreen
 import dev.hearth.casaos.ui.settings.NotificationsScreen
@@ -332,7 +334,7 @@ private fun MainShell(
                 webIcon = app.iconUrl
                 webUrl = url
             }
-            OpenAppsIn.Browser -> context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            OpenAppsIn.Browser -> context.openInBrowser(url)
         }
     }
     // Pages drawn over everything, the tab bar or rail too, so they get the room: an app's settings,
@@ -415,7 +417,10 @@ private fun MainShell(
                 DashboardViewModel(client, AppUsageSource({ container.ssh.loadForReading(server) }, container.ssh))
             }
         }
-        Row(Modifier.fillMaxSize()) {
+        // An app opened in Hearth covers the tabs, so while it's locked they're behind its lock.
+        val appLocked by container.appsLock.locked.collectAsStateWithLifecycle()
+        val appLockScreen = remember { FocusRequester() }
+        Row(Modifier.fillMaxSize().then(if (webUrl != null && appLocked) Modifier.behindLock(appLockScreen) else Modifier)) {
             if (rail && oneUi) {
                 // The pill stands on its end, clear of the edge and the system bars.
                 Box(
@@ -557,7 +562,10 @@ private fun MainShell(
         if (url != null) {
             val close = { webUrl = null; webApp = null; webIcon = null }
             val strict by container.prefs.strictBrowser.collectAsStateWithLifecycle()
-            PartLockGate(container.appsLock, container.lock, webApp.orEmpty().ifBlank { "This app" }, Modifier.fillMaxSize(), onBack = close) {
+            PartLockGate(
+                container.appsLock, container.lock, webApp.orEmpty().ifBlank { "This app" }, Modifier.fillMaxSize(),
+                onBack = close, lockScreen = appLockScreen,
+            ) {
                 WebAppScreen(webApp.orEmpty(), url, container.webLogins, onClose = close, Modifier.fillMaxSize(), iconUrl = webIcon, strict = strict)
             }
         }

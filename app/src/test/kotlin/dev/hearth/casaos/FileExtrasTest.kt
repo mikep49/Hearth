@@ -14,6 +14,10 @@ import dev.hearth.casaos.data.paths
 import dev.hearth.casaos.data.savedPaths
 import dev.hearth.casaos.data.visited
 import dev.hearth.casaos.data.withoutWithin
+import dev.hearth.casaos.ui.files.PastePlan
+import dev.hearth.casaos.ui.files.movedFolders
+import dev.hearth.casaos.ui.files.pasteMessage
+import dev.hearth.casaos.ui.files.planPaste
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,6 +90,76 @@ class FileExtrasTest {
 
     private fun operation(id: String, type: String, to: String, done: Long, total: Long, status: String = "PROCESSING", finished: Boolean = false) =
         ServerOperation(id, type, to, done, total, finished, status)
+
+    private fun item(path: String, dir: Boolean = false) = FileEntry(path.substringAfterLast('/'), path, dir, 1, null)
+
+    @Test fun `a paste leaves out items whose name is taken`() {
+        val a = item("/DATA/a.txt")
+        val b = item("/DATA/b.txt")
+        assertEquals(PastePlan(listOf(a, b), emptyList()), planPaste(listOf(a, b), setOf("c.txt")))
+        assertEquals(PastePlan(listOf(b), listOf(a)), planPaste(listOf(a, b), setOf("a.txt")))
+        assertEquals(PastePlan(emptyList(), listOf(a, b)), planPaste(listOf(a, b), setOf("a.txt", "b.txt")))
+        // Linux disks tell capitals apart, so these are two names.
+        assertEquals(PastePlan(listOf(a), emptyList()), planPaste(listOf(a), setOf("A.txt")))
+    }
+
+    @Test fun `of two pasted items with the same name, only the first goes`() {
+        val one = item("/DATA/One/a.txt")
+        val two = item("/DATA/Two/a.txt")
+        assertEquals(PastePlan(listOf(one), listOf(two)), planPaste(listOf(one, two), emptySet()))
+        assertEquals(PastePlan(emptyList(), listOf(one, two)), planPaste(listOf(one, two), setOf("a.txt")))
+    }
+
+    @Test fun `a paste says what went and what was left`() {
+        val a = item("/DATA/a.txt")
+        val b = item("/DATA/b.txt")
+        val c = item("/DATA/c.txt")
+        fun message(send: List<FileEntry>, left: List<FileEntry>, end: OperationStep?, move: Boolean = true) =
+            pasteMessage(move, "/DATA/Media", PastePlan(send, left), end)
+
+        assertEquals("Moved a.txt to Media", message(listOf(a), emptyList(), OperationStep.Done))
+        assertEquals("Copied 2 items to Media", message(listOf(a, b), emptyList(), OperationStep.Done, move = false))
+
+        assertEquals("Nothing moved: Media already has a.txt", message(emptyList(), listOf(a), null))
+        assertEquals("Nothing copied: Media already has items with those names", message(emptyList(), listOf(a, b), null, move = false))
+
+        assertEquals("Moved 2 items to Media. c.txt wasn't moved: that name is taken", message(listOf(a, b), listOf(c), OperationStep.Done))
+        assertEquals("Copied a.txt to Media. 2 items weren't copied: their names are taken", message(listOf(a), listOf(b, c), OperationStep.Done, move = false))
+    }
+
+    @Test fun `a paste that failed or was lost track of doesn't claim to be done`() {
+        val a = item("/DATA/a.txt")
+        val b = item("/DATA/b.txt")
+        val all = PastePlan(listOf(a), emptyList())
+        val some = PastePlan(listOf(a), listOf(b))
+        assertEquals("Couldn't move all of a.txt (no_space)", pasteMessage(true, "/DATA/Media", all, OperationStep.Failed("no_space")))
+        assertEquals("Couldn't copy all of a.txt", pasteMessage(false, "/DATA/Media", all, OperationStep.Failed(null)))
+        assertEquals("Still copying a.txt on the server. Pull down to refresh later.", pasteMessage(false, "/DATA/Media", all, null))
+        assertEquals(
+            "Couldn't move all of a.txt (no_space). b.txt wasn't moved: that name is taken",
+            pasteMessage(true, "/DATA/Media", some, OperationStep.Failed("no_space")),
+        )
+        assertEquals(
+            "Still moving a.txt on the server. Pull down to refresh later. b.txt wasn't moved: that name is taken",
+            pasteMessage(true, "/DATA/Media", some, null),
+        )
+    }
+
+    @Test fun `after a move that didn't finish, only folders that really moved count`() {
+        val moved = item("/DATA/One/Moved", dir = true)
+        val partly = item("/DATA/One/Partly", dir = true)
+        val waiting = item("/DATA/Two/Waiting", dir = true)
+        val file = item("/DATA/One/file.txt")
+        val sent = listOf(moved, partly, waiting, file)
+        val media = setOf("Moved", "Partly", "file.txt")
+        assertEquals(
+            listOf(moved),
+            movedFolders(sent, "/DATA/Media", mapOf("/DATA/Media" to media, "/DATA/One" to setOf("Partly"), "/DATA/Two" to setOf("Waiting"))),
+        )
+        // Not known without reading both the folder it was in and the one it went to.
+        assertEquals(emptyList<FileEntry>(), movedFolders(sent, "/DATA/Media", mapOf("/DATA/Media" to media)))
+        assertEquals(emptyList<FileEntry>(), movedFolders(sent, "/DATA/Media", mapOf("/DATA/One" to emptySet<String>())))
+    }
 
     @Test fun `a paste is followed from queued to done`() {
         val t = OperationTracker(move = false, to = "/DATA/Media/")

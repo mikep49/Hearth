@@ -102,6 +102,8 @@ data class InstalledApp(
     val scheme: String,
     /** The main container's image, e.g. `linuxserver/jellyfin:10.9.1`. */
     val image: String? = null,
+    /** The host the user set for the web UI, as typed. Null means the CasaOS server's own address. */
+    val webHost: String? = null,
 )
 
 enum class AppAction(val wire: String) { Start("start"), Stop("stop"), Restart("restart") }
@@ -123,6 +125,8 @@ sealed class CasaException(message: String, cause: Throwable? = null) : Exceptio
     class Network(message: String, cause: Throwable? = null) : CasaException(message, cause)
     class Server(val code: Int, message: String) : CasaException(message)
     class Parse(message: String, cause: Throwable? = null) : CasaException(message, cause)
+    /** A file to upload turned out longer or shorter than its size said. Nothing on the server was replaced. */
+    class WrongSize : CasaException("The file isn't the size the phone said, so it wasn't uploaded. It may still be being saved")
     /** A two-factor sign-in that took too long, so it starts again from the password. */
     class SignInExpired : CasaException("That took too long. Enter your password again.")
 }

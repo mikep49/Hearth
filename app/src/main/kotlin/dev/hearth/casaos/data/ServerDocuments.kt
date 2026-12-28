@@ -8,7 +8,7 @@ import java.time.OffsetDateTime
 
 /*
  * The parts of "Show in Android Files" that don't need Android: naming files and folders for the Files app,
- * and reading a server file at any offset. The provider itself is files/ServerDocumentsProvider.kt.
+ * deleting them, and reading a server file at any offset. The provider itself is files/ServerDocumentsProvider.kt.
  */
 
 /**
@@ -63,6 +63,18 @@ fun rootSummaries(servers: List<ServerProfile>): Map<String, String> {
         val label = labels.getValue(p.id)
         p.id to if (label in shared && p.username.isNotBlank()) "${p.username}@$label" else label
     }
+}
+
+/**
+ * Deletes [path] for an app that can't be asked anything: to the trash where the server has one, and for good only
+ * where it doesn't. Fails, leaving the item where it is, when the trash won't take it or the server can't say
+ * whether it has one, since a delete for good that nobody agreed to can't be undone.
+ */
+suspend fun CasaClient.deleteWithoutAsking(path: String) {
+    if (!checkTrash()) return delete(listOf(path))
+    val refusal = moveToTrash(listOf(path)).firstOrNull() ?: return
+    val why = refusal.reason.trim().trimEnd('.').ifEmpty { "the trash can't take it" }
+    throw CasaException.Server(409, "${path.substringAfterLast('/')} wasn't deleted: $why")
 }
 
 /** When the item last changed, in milliseconds, or null if the server didn't say. */

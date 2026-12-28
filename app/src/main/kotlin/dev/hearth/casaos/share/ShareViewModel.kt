@@ -14,6 +14,7 @@ import dev.hearth.casaos.data.Transfers
 import dev.hearth.casaos.data.arranged
 import dev.hearth.casaos.data.folderName
 import dev.hearth.casaos.data.parentOf
+import dev.hearth.casaos.data.uploadMeasured
 import dev.hearth.casaos.data.uploadNames
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -201,7 +202,7 @@ class ShareViewModel(
                 plan.forEachIndexed { i, (file, name) ->
                     progress.label(label(name, i))
                     try {
-                        file.input.use { client.upload(dir, name, file.size, it, progress::update) }
+                        file.use { client.uploadMeasured(dir, name, file.size, progress::update) { file.fromStart() } }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

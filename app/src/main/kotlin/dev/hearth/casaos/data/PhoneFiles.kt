@@ -5,8 +5,10 @@ import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Files
 
 /** A file picked on the phone for upload. */
@@ -27,22 +29,9 @@ class PhoneFiles(private val context: Context, private val client: CasaClient) {
 
     /** Uploads [file] into the server folder [dir] as [name]. */
     suspend fun upload(file: PickedFile, dir: String, name: String, onProgress: (Long, Long) -> Unit) {
-        // Some providers don't report a size; measure it, since the server needs it to split the chunks.
-        val size = file.size.takeIf { it >= 0 } ?: withContext(Dispatchers.IO) {
-            context.contentResolver.openInputStream(file.uri)?.use { s ->
-                val buf = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    val n = s.read(buf)
-                    if (n < 0) break
-                    total += n
-                }
-                total
-            }
-        } ?: throw CasaException.Network("Couldn't read ${file.name}")
-        val input = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(file.uri) }
-            ?: throw CasaException.Network("Couldn't read ${file.name}")
-        input.use { client.upload(dir, name, size, it, onProgress) }
+        client.uploadMeasured(dir, name, file.size, onProgress) {
+            context.contentResolver.openInputStream(file.uri) ?: throw CasaException.Network("Couldn't read ${file.name}")
+        }
     }
 
     /**
@@ -75,6 +64,46 @@ class PhoneFiles(private val context: Context, private val client: CasaClient) {
             runCatching { pruneSharedFiles(File(context.cacheDir, "open")) }
         }
     }
+}
+
+/**
+ * Uploads a file whose reported [size] may be wrong, as some apps' are for files kept online or still being
+ * written. The server needs the exact size to split the chunks, but reading a file through just to measure it
+ * takes a while, so that's only done when the size is unknown or 0, or once the upload has found it wrong.
+ * It then tries once more with the measured size; a file that has changed again by then fails.
+ *
+ * [open] gives the file from its start each time it's called, up to three times. It may block.
+ */
+internal suspend fun CasaClient.uploadMeasured(
+    dir: String,
+    name: String,
+    size: Long,
+    onProgress: (Long, Long) -> Unit = { _, _ -> },
+    open: () -> InputStream,
+) {
+    suspend fun send(exact: Long) = withContext(Dispatchers.IO) { open() }.use { upload(dir, name, exact, it, onProgress) }
+    if (size > 0) {
+        try {
+            return send(size)
+        } catch (_: CasaException.WrongSize) {
+            // Back to the start, with the total unknown until it's been measured.
+            onProgress(0, -1)
+        }
+    }
+    val measured = withContext(Dispatchers.IO) {
+        open().use { input ->
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                ensureActive() // reading blocks, so a cancelled upload has to be noticed here
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+            }
+            total
+        }
+    }
+    send(measured)
 }
 
 private const val SHARED_FILE_RETENTION_MILLIS = 24 * 60 * 60 * 1000L

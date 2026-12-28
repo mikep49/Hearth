@@ -3,7 +3,6 @@ package dev.hearth.casaos.ui.apps
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import dev.hearth.casaos.ui.components.BackButton
 import dev.hearth.casaos.ui.components.hearthTopBarColors
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -100,6 +99,7 @@ import dev.hearth.casaos.data.timestampLength
 import dev.hearth.casaos.ui.components.EmptyState
 import dev.hearth.casaos.ui.components.SearchField
 import dev.hearth.casaos.ui.components.StatusDot
+import dev.hearth.casaos.ui.components.tryStartActivity
 import dev.hearth.casaos.ui.theme.hearth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -492,10 +492,6 @@ private suspend fun shareLines(context: Context, appId: String, appName: String,
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     // Through the chooser, the grant only reaches the picked app if the file is in the intent's clip data.
     send.clipData = ClipData.newRawUri("$appName logs", uri)
-    return try {
-        context.startActivity(Intent.createChooser(send, "Share $appName logs").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        null
-    } catch (_: ActivityNotFoundException) {
-        "No app on this phone can share text files"
-    }
+    val chooser = Intent.createChooser(send, "Share $appName logs").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    return if (context.tryStartActivity(chooser)) null else "No app on this phone can share text files"
 }

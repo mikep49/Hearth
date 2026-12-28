@@ -36,6 +36,7 @@ import dev.hearth.casaos.data.THUMBNAIL_MAX_BYTES
 import dev.hearth.casaos.data.ThumbnailDownload
 import dev.hearth.casaos.data.ThumbnailSource
 import dev.hearth.casaos.data.cleanFileName
+import dev.hearth.casaos.data.deleteWithoutAsking
 import dev.hearth.casaos.data.fetchThumbnailSource
 import dev.hearth.casaos.data.isHidden
 import dev.hearth.casaos.data.mimeTypeOf
@@ -213,7 +214,7 @@ class ServerDocumentsProvider : DocumentsProvider() {
     override fun deleteDocument(documentId: String) {
         val ref = ref(documentId)
         if (ref.isRoot) throw UnsupportedOperationException("The top folder can't be deleted")
-        if (pending.remove(ref.id) == null) blocking { client(ref).delete(listOf(ref.path)) }
+        if (pending.remove(ref.id) == null) blocking { client(ref).deleteWithoutAsking(ref.path) }
         changed(ref.parent(), ref)
     }
 

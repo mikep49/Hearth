@@ -11,6 +11,7 @@ import dev.hearth.casaos.data.parseDrives
 import dev.hearth.casaos.data.parseFolderPage
 import dev.hearth.casaos.data.sortFolder
 import dev.hearth.casaos.data.parseUtilization
+import dev.hearth.casaos.data.webAddress
 import dev.hearth.casaos.data.webUrl
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -179,6 +180,60 @@ class ParsersTest {
         assertNull(app.webUrl("http://10.0.0.2"))
         val withPort = parseApps(json("""{"x":{"status":"running","store_info":{"port_map":"3000"}}}""")).single()
         assertEquals("http://10.0.0.2:3000/", withPort.webUrl("http://10.0.0.2:8080"))
+    }
+
+    @Test fun `webUrl uses the host set in the app's settings`() {
+        val app = parseApps(
+            json("""{"x":{"status":"running","store_info":{"hostname":" media.lan ","port_map":"8096","scheme":"https","index":"/web"}}}"""),
+        ).single()
+        assertEquals("https://media.lan:8096/web", app.webUrl("http://10.0.0.2"))
+    }
+
+    @Test fun `webUrl uses the server's host when the app has none of its own`() {
+        for (hostname in listOf("", """"hostname":null,""", """"hostname":"",""", """"hostname":"  ",""")) {
+            val app = parseApps(json("""{"x":{"status":"running","store_info":{$hostname"port_map":"3000"}}}""")).single()
+            assertNull(hostname, app.webHost)
+            assertEquals(hostname, "http://10.0.0.2:3000/", app.webUrl("http://10.0.0.2"))
+        }
+    }
+
+    @Test fun `an app with its own host and no port opens without one`() {
+        fun app(hostname: String) = parseApps(
+            json(
+                """{"x":{"status":"running","store_info":{"hostname":"$hostname","port_map":"","scheme":"https"},
+                         "compose":{"services":{"web":{"ports":[{"target":80,"published":"9000"}]}}}}}""",
+            ),
+        ).single()
+        assertEquals("https://photos.example.com/", app("photos.example.com").webUrl("http://10.0.0.2"))
+        // On the server itself, the published port is the way in.
+        assertEquals("https://10.0.0.2:9000/", app("").webUrl("http://10.0.0.2"))
+        assertEquals("https://10.0.0.2:9000/", app("not a host").webUrl("http://10.0.0.2"))
+    }
+
+    @Test fun `webAddress makes sense of what people type as a host`() {
+        fun address(host: String, port: String = "8096") = webAddress("http", host, port, "web", "10.0.0.2")
+        assertEquals("http://nas.lan:8096/web", address("nas.lan"))
+        assertEquals("http://nas.lan:8096/web", address("https://nas.lan/"))
+        assertEquals("http://nas.lan:8096/web", address("nas.lan/some/path"))
+        assertEquals("http://nas.lan:8096/web", address("me:secret@nas.lan"))
+        // The Port setting wins over a port typed with the host.
+        assertEquals("http://nas.lan:8096/web", address("nas.lan:9000"))
+        assertEquals("http://nas.lan:9000/web", address("nas.lan:9000", port = ""))
+        assertEquals("http://nas.lan/web", address("nas.lan", port = ""))
+        // IPv6, with and without its brackets.
+        assertEquals("http://[fd00::5]:8096/web", address("fd00::5"))
+        assertEquals("http://[fd00::5]:8096/web", address("[fd00::5]"))
+        assertEquals("http://[fd00::5]:9000/web", address("[fd00::5]:9000", port = ""))
+        // Unusable, so the server's host.
+        for (host in listOf("", " ", "http://", "/web", "not a host", "nas.lan:port")) {
+            assertEquals(host, "http://10.0.0.2:8096/web", address(host))
+            assertNull(host, address(host, port = ""))
+        }
+    }
+
+    @Test fun `webAddress puts brackets around a server's IPv6 address`() {
+        assertEquals("http://[fd00::2]:8096/", webAddress("http", null, "8096", "", "fd00::2"))
+        assertNull(webAddress("http", null, "8096", "/", ""))
     }
 
     @Test fun `appState maps CasaOS statuses`() {

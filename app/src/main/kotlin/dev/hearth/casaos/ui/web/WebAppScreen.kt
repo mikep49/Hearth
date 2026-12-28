@@ -1,7 +1,6 @@
 package dev.hearth.casaos.ui.web
 
 import android.annotation.SuppressLint
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -11,6 +10,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -18,6 +18,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -65,6 +66,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.hearth.casaos.data.WebLogins
 import dev.hearth.casaos.ui.components.EmptyState
+import dev.hearth.casaos.ui.components.openInBrowser
+import dev.hearth.casaos.ui.components.tryLaunch
+import dev.hearth.casaos.ui.components.tryStartActivity
 
 /**
  * Shows an app's web UI inside Hearth. Back steps through the page history, then closes.
@@ -109,7 +113,7 @@ fun WebAppScreen(
         pendingFiles?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
         pendingFiles = null
     }
-    val launchPicker by rememberUpdatedState { intent: Intent -> filePicker.launch(intent) }
+    val launchPicker by rememberUpdatedState { intent: Intent -> filePicker.tryLaunch(intent) }
 
     // Saves the login when the page leaves the screen, in case Android ends Hearth while it's away.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -255,11 +259,10 @@ fun WebAppScreen(
                             ): Boolean {
                                 pendingFiles?.onReceiveValue(null)
                                 pendingFiles = callback
-                                try {
-                                    launchPicker(params.createIntent())
-                                } catch (_: ActivityNotFoundException) {
+                                if (!launchPicker(params.createIntent())) {
                                     callback.onReceiveValue(null)
                                     pendingFiles = null
+                                    Toast.makeText(ctx, "No app on this phone can choose files", Toast.LENGTH_LONG).show()
                                 }
                                 return true
                             }
@@ -316,6 +319,11 @@ private fun applyStrict(view: WebView, strict: Boolean) {
 }
 
 private fun openExternally(context: Context, url: String) {
+    // "Open in browser" or a download, which would otherwise seem to do nothing without a browser.
+    if (URLUtil.isNetworkUrl(url)) {
+        context.openInBrowser(url)
+        return
+    }
     val intent = if (url.startsWith("intent:")) {
         // Links come from web content, so only let them reach apps that accept links from a browser.
         val parsed = runCatching { Intent.parseUri(url, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return
@@ -327,9 +335,6 @@ private fun openExternally(context: Context, url: String) {
     } else {
         Intent(Intent.ACTION_VIEW, url.toUri())
     }
-    try {
-        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (_: ActivityNotFoundException) {
-        // Nothing on the phone can handle it; leave the user where they are.
-    }
+    // If nothing on the phone can handle it, the user stays where they are.
+    context.tryStartActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

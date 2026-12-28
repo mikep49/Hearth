@@ -1,13 +1,21 @@
 package dev.hearth.casaos
 
+import dev.hearth.casaos.data.CasaClient
+import dev.hearth.casaos.data.CasaException
+import dev.hearth.casaos.data.Credentials
 import dev.hearth.casaos.data.DocumentRef
 import dev.hearth.casaos.data.FileEntry
 import dev.hearth.casaos.data.RangeReader
 import dev.hearth.casaos.data.ServerProfile
+import dev.hearth.casaos.data.TokenDto
 import dev.hearth.casaos.data.cleanFileName
+import dev.hearth.casaos.data.deleteWithoutAsking
 import dev.hearth.casaos.data.modifiedMillis
 import dev.hearth.casaos.data.rootSummaries
 import dev.hearth.casaos.data.skipFully
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -77,6 +85,89 @@ class ServerDocumentsTest {
             mapOf("1" to "alex@casaos.local", "2" to "sam@casaos.local", "3" to "192.168.1.20:8080"),
             rootSummaries(servers),
         )
+    }
+
+    /**
+     * Runs [test] with a client signed in to a server that gives [answers] in turn, and returns what the server
+     * was asked, as "METHOD /path".
+     */
+    private fun asked(vararg answers: MockResponse, test: suspend (CasaClient) -> Unit): List<String> {
+        val server = MockWebServer()
+        answers.forEach(server::enqueue)
+        server.start()
+        try {
+            val signedIn = object : Credentials {
+                override val baseUrl: String? = "http://${server.hostName}:${server.port}"
+                override val accessToken: String? = "A1"
+                override val refreshToken: String? = "R1"
+                override fun signIn(baseUrl: String, username: String, token: TokenDto) = Unit
+                override fun updateTokens(token: TokenDto) = Unit
+                override fun signOut() = Unit
+            }
+            runBlocking { test(CasaClient(signedIn)) }
+            return List(server.requestCount) { server.takeRequest().run { "$method $path" } }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    private fun answer(body: String, code: Int = 200) = MockResponse().setResponseCode(code).setBody(body)
+    private val reCasaOS get() = answer("""{"success":200,"message":"ok","data":{"initialized":true,"first_admin":"web"}}""")
+    private val casaOS get() = answer("""{"success":200,"message":"ok","data":{"initialized":true,"key":"","gpus":0}}""")
+    private val done get() = answer("""{"success":200,"message":"ok","data":null}""")
+
+    /** Deletes a file, which has to fail, and returns why. */
+    private suspend fun refused(client: CasaClient): CasaException = try {
+        client.deleteWithoutAsking("/DATA/Photos/a.jpg")
+        throw AssertionError("The delete went ahead")
+    } catch (e: CasaException) {
+        e
+    }
+
+    @Test fun `the Files app deletes to the trash where there is one`() {
+        val requests = asked(reCasaOS, done) { it.deleteWithoutAsking("/DATA/Photos/a.jpg") }
+        assertEquals(listOf("GET /v1/users/status", "DELETE /v1/batch?to_trash=true"), requests)
+    }
+
+    @Test fun `the Files app deletes for good where there's no trash`() {
+        val requests = asked(casaOS, done) { it.deleteWithoutAsking("/DATA/Photos/a.jpg") }
+        assertEquals(listOf("GET /v1/users/status", "DELETE /v1/batch"), requests)
+    }
+
+    @Test fun `what the trash won't take stays where it is`() {
+        fun refusal(reason: String) = answer(
+            """{"success":60007,"message":"Cannot be moved to the trash","data":[{"path":"/DATA/Photos/a.jpg","reason":"$reason"}]}""",
+            409,
+        )
+        val requests = asked(reCasaOS, refusal("read-only file system."), reCasaOS, refusal("")) {
+            assertEquals("a.jpg wasn't deleted: read-only file system", refused(it).message)
+            assertEquals("a.jpg wasn't deleted: the trash can't take it", refused(it).message)
+        }
+        val once = listOf("GET /v1/users/status", "DELETE /v1/batch?to_trash=true")
+        assertEquals(once + once, requests)
+    }
+
+    @Test fun `nothing is deleted when the server can't say whether it has a trash`() {
+        val requests = asked(
+            answer("""{"success":500,"message":"busy"}""", 500),
+            answer("<html>Sign in to this network</html>"),
+            answer("""{"error":"no such host"}"""),
+        ) {
+            assertEquals("busy", refused(it).message)
+            assertTrue(refused(it) is CasaException.Parse)
+            assertTrue(refused(it) is CasaException.Parse)
+        }
+        assertEquals(List(3) { "GET /v1/users/status" }, requests)
+    }
+
+    @Test fun `an earlier answer about the trash isn't relied on`() {
+        // The server was moved from CasaOS to ReCasaOS while Hearth was running.
+        val requests = asked(casaOS, reCasaOS, done) {
+            assertFalse(it.hasTrash())
+            it.deleteWithoutAsking("/DATA/Photos/a.jpg")
+            assertTrue(it.hasTrash()) // Hearth's own screen learns it too
+        }
+        assertEquals(listOf("GET /v1/users/status", "GET /v1/users/status", "DELETE /v1/batch?to_trash=true"), requests)
     }
 
     @Test fun `modified times read with or without an offset`() {

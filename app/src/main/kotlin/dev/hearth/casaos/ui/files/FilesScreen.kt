@@ -1,6 +1,5 @@
 package dev.hearth.casaos.ui.files
 
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
@@ -205,6 +204,8 @@ import dev.hearth.casaos.ui.components.SearchField
 import dev.hearth.casaos.ui.components.SectionHeader
 import dev.hearth.casaos.ui.components.groupShape
 import dev.hearth.casaos.ui.components.formatBytes
+import dev.hearth.casaos.ui.components.tryLaunch
+import dev.hearth.casaos.ui.components.tryStartActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -261,7 +262,6 @@ data class FilesState(
 }
 
 private fun join(dir: String, name: String) = dir.trimEnd('/') + "/" + name
-private fun plural(n: Int, one: String, many: String = one + "s") = if (n == 1) "1 $one" else "$n $many"
 
 /** Null when [name] can be used for a file or folder, else why not. */
 private fun nameProblem(name: String): String? = when {
@@ -699,13 +699,17 @@ class FilesViewModel(
         }
     }
 
-    private fun what(entries: List<FileEntry>) = if (entries.size == 1) entries[0].name else plural(entries.size, "item")
-
     fun cut(entries: List<FileEntry>, move: Boolean) = _state.update { it.copy(clipboard = Clipboard(entries, move)) }
 
     fun clearClipboard() = _state.update { it.copy(clipboard = null) }
 
-    /** Copies or moves the clipboard into the open folder. */
+    /** Gives [clip] back to paste somewhere else, unless the user has cut or copied something since. */
+    private fun putBack(clip: Clipboard) = _state.update { if (it.clipboard == null) it.copy(clipboard = clip) else it }
+
+    /**
+     * Copies or moves the clipboard into the open folder. Items whose name is taken there are left alone, and stay
+     * in the clipboard so they can go somewhere else.
+     */
     fun paste() {
         val clip = _state.value.clipboard ?: return
         val dest = _state.value.path
@@ -726,11 +730,26 @@ class FilesViewModel(
             _messages.tryEmit("Wait for the current ${if (clip.move) "move" else "copy"} to finish")
             return
         }
-        val label = "${if (clip.move) "Moving" else "Copying"} ${what(clip.entries)} to ${folderName(dest)}"
-        _state.update { it.copy(clipboard = null, serverTask = Transfer(label)) }
+        fun label(entries: List<FileEntry>) = "${if (clip.move) "Moving" else "Copying"} ${what(entries)} to ${folderName(dest)}"
+        _state.update { it.copy(clipboard = null, serverTask = Transfer(label(clip.entries))) }
         viewModelScope.launch {
             try {
-                pasteAndFollow(clip, dest)
+                // Read now rather than taken from the screen, which may be out of date.
+                var taken = emptySet<String>()
+                if (!change(if (clip.move) "Couldn't move" else "Couldn't copy") { taken = namesNow(dest) }) {
+                    putBack(clip)
+                    return@launch
+                }
+                val plan = planPaste(clip.entries, taken)
+                if (plan.send.isEmpty()) {
+                    putBack(clip)
+                    // Shows what has the names, in case it turned up since the folder was opened.
+                    reloadIfShowing(dest)
+                    _messages.emit(pasteMessage(clip.move, dest, plan, end = null))
+                    return@launch
+                }
+                _state.update { it.copy(serverTask = Transfer(label(plan.send))) }
+                pasteAndFollow(clip, plan, dest)
             } finally {
                 _state.update { it.copy(serverTask = null) }
             }
@@ -738,10 +757,11 @@ class FilesViewModel(
     }
 
     /**
-     * Asks the server to copy or move [clip] into [dest], then follows its progress until it's done. The server
-     * hides items from [dest]'s listing until their copy or move is over, so the folder is read again only then.
+     * Asks the server to copy or move what [plan] sends of [clip] into [dest], then follows its progress until it's
+     * done. The server hides items from [dest]'s listing until their copy or move is over, so the folder is read
+     * again only then.
      */
-    private suspend fun pasteAndFollow(clip: Clipboard, dest: String) = coroutineScope {
+    private suspend fun pasteAndFollow(clip: Clipboard, plan: PastePlan, dest: String) = coroutineScope {
         val reports = Channel<List<ServerOperation>>(Channel.CONFLATED)
         val listening = CompletableDeferred<Unit>()
         // Listening starts first, so the server can't finish a small copy before Hearth hears about it.
@@ -757,31 +777,46 @@ class FilesViewModel(
         }
         withTimeoutOrNull(LISTEN_WAIT_MS) { listening.await() }
         val ok = change(if (clip.move) "Couldn't move" else "Couldn't copy") {
-            client.transfer(clip.entries.map { it.path }, dest, move = clip.move)
+            client.transfer(plan.send.map { it.path }, dest, move = clip.move)
         }
         if (!ok) {
             listener.cancel()
+            putBack(clip)
             return@coroutineScope
         }
         filesChanged()
         val step = followReports(reports, OperationTracker(clip.move, dest))
         listener.cancel()
-        val what = what(clip.entries)
-        val into = folderName(dest)
-        val message = when (step) {
-            OperationStep.Done -> null
-            is OperationStep.Failed ->
-                "Couldn't ${if (clip.move) "move" else "copy"} all of $what" + (step.reason?.let { " ($it)" } ?: "")
-            // Lost track of it: look at the folder until everything shows up there.
-            else -> if (landed(dest, clip.entries.map { it.name })) null
-            else "Still ${if (clip.move) "moving" else "copying"} $what on the server. Pull down to refresh later."
-        }
+        // Lost track of it: look at the folder until everything shows up there.
+        val end = step ?: if (landed(dest, plan.send.map { it.name })) OperationStep.Done else null
         filesChanged()
-        if (clip.move) clip.entries.filter { it.isDir }.forEach { folderMoved(it.path, join(dest, it.name)) }
+        if (clip.move) {
+            val folders = plan.send.filter { it.isDir }
+            val moved = if (end == OperationStep.Done) folders else foldersFoundMoved(folders, dest)
+            moved.forEach { folderMoved(it.path, join(dest, it.name)) }
+        }
         val here = _state.value.path
-        if (here == dest || (clip.move && clip.entries.any { parentOf(it.path) == here })) open(here)
-        _messages.emit(message ?: "${if (clip.move) "Moved" else "Copied"} $what to $into")
+        if (here == dest || (clip.move && plan.send.any { parentOf(it.path) == here })) open(here)
+        if (plan.left.isNotEmpty()) putBack(clip.copy(entries = plan.left))
+        _messages.emit(pasteMessage(clip.move, dest, plan, end))
     }
+
+    /** Looks for which of [folders] did get to [dest], after a move that failed or that Hearth lost track of. */
+    private suspend fun foldersFoundMoved(folders: List<FileEntry>, dest: String): List<FileEntry> {
+        if (folders.isEmpty()) return emptyList()
+        val names = HashMap<String, Set<String>>()
+        for (dir in (folders.map { parentOf(it.path) } + dest).distinct()) {
+            try {
+                names[dir] = namesNow(dir)
+            } catch (_: CasaException) {
+                // Left out: nothing is known about the folders there.
+            }
+        }
+        return movedFolders(folders, dest, names)
+    }
+
+    /** The names in [dir] as the server has them now. */
+    private suspend fun namesNow(dir: String): Set<String> = client.folder(dir).entries.mapTo(HashSet()) { it.name }
 
     /** Passes on the progress of the operation [tracker] picks out. Null when the reports stop before it ends. */
     private suspend fun followReports(reports: ReceiveChannel<List<ServerOperation>>, tracker: OperationTracker): OperationStep? {
@@ -802,7 +837,7 @@ class FilesViewModel(
         val until = SystemClock.elapsedRealtime() + LANDING_WAIT_MS
         while (SystemClock.elapsedRealtime() < until) {
             val listed = try {
-                client.folder(dir).entries.mapTo(HashSet()) { it.name }
+                namesNow(dir)
             } catch (_: CasaException) {
                 emptySet()
             }
@@ -1017,13 +1052,16 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
         target.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         val chooser = Intent.createChooser(target, if (l.share) "Share ${l.name}" else "Open ${l.name} with")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        try {
-            context.startActivity(chooser)
-        } catch (_: ActivityNotFoundException) {
+        if (!context.tryStartActivity(chooser)) {
             // Not in this effect, which clearing the launch below restarts.
             scope.launch { snackbar.showSnackbar("No app on this phone can open ${l.name}") }
         }
         viewModel.launched()
+    }
+
+    /** Says why nothing opened: the phone's file picker is missing or turned off. */
+    fun noPicker() {
+        scope.launch { snackbar.showSnackbar("No app on this phone can choose files") }
     }
 
     fun toggle(entry: FileEntry) {
@@ -1255,13 +1293,13 @@ fun FilesScreen(viewModel: FilesViewModel, snackbar: SnackbarHostState, locked: 
                     leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null) },
                     onClick = {
                         addMenu = false
-                        pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        if (!pickMedia.tryLaunch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))) noPicker()
                     },
                 )
                 DropdownMenuItem(
                     text = { Text("Upload files") },
                     leadingIcon = { Icon(Icons.Rounded.UploadFile, null) },
-                    onClick = { addMenu = false; pickFiles.launch(arrayOf("*/*")) },
+                    onClick = { addMenu = false; if (!pickFiles.tryLaunch(arrayOf("*/*"))) noPicker() },
                 )
                 DropdownMenuItem(
                     text = { Text("New folder") },

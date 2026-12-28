@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /*
@@ -146,9 +147,13 @@ fun parseApps(data: JsonElement?): List<InstalledApp> {
         val store = app["store_info"].obj()
         val status = app["status"].str().orEmpty()
 
-        // Store apps declare their web UI port; custom compose apps only have the raw service ports.
+        // Missing or empty unless the user set one.
+        val host = store?.get("hostname").str()?.takeIf { it.isNotBlank() }
+
+        // Store apps declare their web UI port; custom compose apps only have the raw service ports. An app with
+        // its own host and no port is behind a reverse proxy, where the ports on the server aren't the ones to use.
         val port = store?.get("port_map").str()?.takeIf { it.isNotBlank() }
-            ?: firstPublishedPort(app["compose"].obj())
+            ?: if (host?.let(::customHost) == null) firstPublishedPort(app["compose"].obj()) else null
 
         InstalledApp(
             id = id,
@@ -163,6 +168,7 @@ fun parseApps(data: JsonElement?): List<InstalledApp> {
             webPath = store?.get("index").str()?.takeIf { it.isNotBlank() } ?: "/",
             scheme = store?.get("scheme").str()?.takeIf { it.isNotBlank() } ?: "http",
             image = mainImage(app["compose"].obj(), store?.get("main").str()),
+            webHost = host,
         )
     }.sortedBy { it.name.lowercase() }
 }
@@ -263,13 +269,45 @@ fun normalizeBaseUrl(input: String): String? {
     }
 }
 
-/** URL for opening the app's web UI on the same host as the CasaOS server, or null if it has no web port. */
-fun InstalledApp.webUrl(serverBaseUrl: String): String? {
-    val port = webPort ?: return null
-    val host = serverBaseUrl.toHttpUrlOrNull()?.host ?: return null
-    val path = if (webPath.startsWith("/")) webPath else "/$webPath"
-    val hostPart = if (':' in host) "[$host]" else host
-    return "$scheme://$hostPart:$port$path"
+/**
+ * URL for opening the app's web UI, on the host set in the app's settings or else on the same host as the
+ * CasaOS server. Null if it has no web UI to open.
+ */
+fun InstalledApp.webUrl(serverBaseUrl: String): String? =
+    webAddress(scheme, webHost, webPort, webPath, serverBaseUrl.toHttpUrlOrNull()?.host.orEmpty())
+
+/**
+ * The address of an app's web UI from its settings, or null if they don't make one. [host] is what the user
+ * typed as the app's own host; when that's empty or unusable, the app is on [serverHost].
+ *
+ * Like the CasaOS dashboard, an app with its own host needs no port, as behind a reverse proxy. On the server's
+ * host it does need one, or the address would be the CasaOS dashboard's own.
+ */
+fun webAddress(scheme: String, host: String?, port: String?, path: String, serverHost: String): String? {
+    val custom = host?.let(::customHost)
+    // The parsed host also says 80 when no port was typed, so that counts as none.
+    val usedPort = port?.takeIf { it.isNotBlank() } ?: custom?.port?.takeIf { it != 80 }?.toString()
+    if (custom == null && (usedPort == null || serverHost.isEmpty())) return null
+    val name = custom?.host ?: serverHost
+    return buildString {
+        append(scheme).append("://")
+        append(if (':' in name) "[$name]" else name)
+        if (usedPort != null) append(':').append(usedPort)
+        if (!path.startsWith("/")) append('/')
+        append(path)
+    }
+}
+
+/**
+ * The host, and the port if there is one, in what the user [typed] as an app's host, or null if it's no use as
+ * one. People also paste a whole address there. Its scheme and path are dropped, since those have settings of
+ * their own, and so is a user name or password.
+ */
+private fun customHost(typed: String): HttpUrl? {
+    val host = typed.trim().substringAfter("://").substringBefore('/')
+    // An IPv6 address needs brackets in a URL, but is often typed without them.
+    val bare = '[' !in host && host.count { it == ':' } > 1
+    return (if (bare) "http://[$host]" else "http://$host").toHttpUrlOrNull()
 }
 
 /**

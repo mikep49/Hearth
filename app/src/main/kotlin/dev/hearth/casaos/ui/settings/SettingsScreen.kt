@@ -1,6 +1,5 @@
 package dev.hearth.casaos.ui.settings
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
@@ -90,6 +89,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.IOException
 import dev.hearth.casaos.ui.components.readableWidth
+import dev.hearth.casaos.ui.components.tryStartActivity
 
 class SettingsViewModel(
     private val client: CasaClient,
@@ -442,12 +442,7 @@ private fun openReport(context: Context, saved: SavedReport): Boolean {
     val intent = Intent(Intent.ACTION_VIEW)
         .setDataAndType(saved.uri, ServerReports.PDF)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    return try {
-        context.startActivity(intent)
-        true
-    } catch (_: ActivityNotFoundException) {
-        false
-    }
+    return context.tryStartActivity(intent)
 }
 
 @Composable

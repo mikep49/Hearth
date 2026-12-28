@@ -1,7 +1,9 @@
 package dev.hearth.casaos.ui.settings
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -43,6 +45,7 @@ import dev.hearth.casaos.ui.components.GroupFootnote
 import dev.hearth.casaos.ui.components.ListGroup
 import dev.hearth.casaos.ui.components.ListRow
 import dev.hearth.casaos.ui.components.SwitchRow
+import dev.hearth.casaos.ui.components.tryStartActivity
 
 @Composable
 fun AlertsSection(settings: AlertSettings, onChange: (AlertSettings) -> Unit, onError: (String) -> Unit) {
@@ -85,9 +88,7 @@ fun AlertsSection(settings: AlertSettings, onChange: (AlertSettings) -> Unit, on
                         iconTint = MaterialTheme.colorScheme.error,
                         trailing = {
                             TextButton(onClick = {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                                )
+                                if (!openNotificationSettings(context)) onError("Couldn't open Android's settings. Allow notifications for Hearth there")
                             }) { Text("Turn on") }
                         },
                     )
@@ -129,3 +130,8 @@ fun AlertsSection(settings: AlertSettings, onChange: (AlertSettings) -> Unit, on
         }
     }
 }
+
+/** Opens Hearth's notification settings in Android, or on a phone without that page, its app info. False if neither opens. */
+private fun openNotificationSettings(context: Context): Boolean =
+    context.tryStartActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) ||
+        context.tryStartActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))

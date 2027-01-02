@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -31,12 +32,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,10 +51,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import dev.hearth.casaos.data.PhoneTailscale
 import dev.hearth.casaos.data.PhoneTailscaleReader
 import dev.hearth.casaos.data.ServerRoute
 import dev.hearth.casaos.data.SshUnavailable
+import dev.hearth.casaos.data.Tailnet
+import dev.hearth.casaos.data.TailnetPhase
+import dev.hearth.casaos.data.TailnetState
 import dev.hearth.casaos.data.TailscaleBackend
 import dev.hearth.casaos.data.TailscaleDevice
 import dev.hearth.casaos.data.TailscalePath
@@ -72,6 +79,7 @@ import dev.hearth.casaos.ui.components.StatusDot
 import dev.hearth.casaos.ui.components.formatBytes
 import dev.hearth.casaos.ui.components.hearthTopBarColors
 import dev.hearth.casaos.ui.components.readableWidth
+import dev.hearth.casaos.ui.connect.signInText
 import dev.hearth.casaos.ui.theme.hearth
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -108,18 +116,36 @@ data class TailscaleState(
     val phone: PhoneTailscale = PhoneTailscale(),
     val route: ServerRoute = ServerRoute.Other,
     val server: ServerTailscale = ServerTailscale.Loading,
-)
+    /** Hearth's own Tailscale, and the addresses it has on the tailnet: none while it's signed out. */
+    val hearth: TailnetState = TailnetState(),
+    val hearthAddresses: List<String> = emptyList(),
+) {
+    /** The addresses Hearth's connections to the tailnet come from: its own once it's signed in, and else the phone's. */
+    val ownAddresses: List<String> get() = hearthAddresses.ifEmpty { phone.addresses }
+
+    /** The one of [ownAddresses] people type. */
+    val ownAddress: String? get() = ownAddresses.firstOrNull { ':' !in it } ?: ownAddresses.firstOrNull()
+}
 
 private const val PHONE_POLL_MS = 2_000L
 private const val SERVER_POLL_MS = 5_000L
+private const val TAILNET_POLL_MS = 5_000L
 
 class TailscaleViewModel(
     /** The server's address as it was typed at sign-in. */
     val host: String,
     private val source: TailscaleSource,
     private val phone: PhoneTailscaleReader,
+    private val tailnet: Tailnet,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(TailscaleState(phone.read(), serverRoute(host)))
+    private val _state = MutableStateFlow(
+        TailscaleState(
+            phone.read(),
+            if (tailnet.handles(host)) ServerRoute.Tailscale else serverRoute(host),
+            hearth = tailnet.state.value,
+            hearthAddresses = tailnet.addresses,
+        ),
+    )
     val state: StateFlow<TailscaleState> = _state.asStateFlow()
 
     /** Runs until cancelled; the page scopes it to the STARTED lifecycle, so nothing is read while it's closed. */
@@ -130,9 +156,18 @@ class TailscaleViewModel(
                 delay(PHONE_POLL_MS)
             }
         }
+        launch {
+            tailnet.state.collect { now -> _state.update { it.copy(hearth = now, hearthAddresses = tailnet.addresses) } }
+        }
+        launch {
+            while (true) {
+                tailnet.refresh()
+                delay(TAILNET_POLL_MS)
+            }
+        }
         // A name such as "casaos" doesn't say how it's reached until it's looked up.
         if (_state.value.route == ServerRoute.Other) launch {
-            val route = lookUpServerRoute(host)
+            val route = lookUpServerRoute(host, tailnet)
             _state.update { it.copy(route = route) }
         }
         launch { pollServer() }
@@ -157,6 +192,26 @@ class TailscaleViewModel(
     fun openTailscaleApp() {
         phone.openApp()
     }
+
+    // Hearth's own Tailscale.
+    fun signIn() = tailnet.signIn()
+    fun openSignInPage() = tailnet.openSignInPage()
+    fun cancelSignIn() = tailnet.cancelSignIn()
+
+    private val _signingOut = MutableStateFlow(false)
+    val signingOut: StateFlow<Boolean> = _signingOut.asStateFlow()
+
+    /** Takes Hearth off the tailnet. [onUntold] is called if Tailscale couldn't be told, with what Hearth is called there. */
+    fun signOut(onUntold: (String) -> Unit) {
+        if (_signingOut.value) return
+        _signingOut.value = true
+        val name = _state.value.hearth.status?.self?.name ?: "Hearth"
+        viewModelScope.launch {
+            val told = tailnet.signOut()
+            _signingOut.value = false
+            if (!told) onUntold(name)
+        }
+    }
 }
 
 /**
@@ -164,7 +219,8 @@ class TailscaleViewModel(
  * again each time Hearth comes back to the front.
  */
 @Composable
-fun TailscaleRow(reader: PhoneTailscaleReader, onOpen: () -> Unit) {
+fun TailscaleRow(reader: PhoneTailscaleReader, tailnet: Tailnet, onOpen: () -> Unit) {
+    val hearth by tailnet.state.collectAsStateWithLifecycle()
     var phone by remember { mutableStateOf(reader.read()) }
     LifecycleResumeEffect(reader) {
         phone = reader.read()
@@ -172,7 +228,12 @@ fun TailscaleRow(reader: PhoneTailscaleReader, onOpen: () -> Unit) {
     }
     ListRow(
         "Tailscale",
-        subtitle = phone.address?.let { "On · $it" } ?: "Off on this phone",
+        subtitle = when {
+            hearth.signInEnded -> "Hearth's sign-in has ended"
+            hearth.phase == TailnetPhase.On -> tailnet.address?.let { "Signed in with Hearth · $it" } ?: "Signed in with Hearth"
+            hearth.phase == TailnetPhase.Approval -> "Waiting for approval"
+            else -> phone.address?.let { "On · $it" } ?: "Off on this phone"
+        },
         icon = Icons.Rounded.Hub,
         trailing = { Chevron() },
         onClick = onOpen,
@@ -180,8 +241,8 @@ fun TailscaleRow(reader: PhoneTailscaleReader, onOpen: () -> Unit) {
 }
 
 /**
- * Settings › Tailscale: how Hearth reaches the server, Tailscale on this phone, and Tailscale on the server
- * with the other devices it knows.
+ * Settings › Tailscale: how Hearth reaches the server, Hearth's own Tailscale and the phone's, and Tailscale on
+ * the server with the other devices it knows.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -194,7 +255,8 @@ fun TailscaleScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val status = (state.server as? ServerTailscale.Ready)?.status
     // The phone as the server's Tailscale sees it, which is where its name and the path between them come from.
-    val me = status?.deviceWith(state.phone.addresses)
+    val me = status?.deviceWith(state.ownAddresses)
+    val signedIn = state.hearthAddresses.isNotEmpty()
 
     BackHandler(onBack = onClose)
 
@@ -218,8 +280,23 @@ fun TailscaleScreen(
         ) {
             ConnectionCard(connectionSummary(viewModel.host, state, me))
 
-            SectionHeader("This phone")
-            PhoneGroup(state.phone, me, viewModel::openTailscaleApp)
+            SectionHeader("In Hearth")
+            val signingOut by viewModel.signingOut.collectAsStateWithLifecycle()
+            val context = LocalContext.current
+            HearthGroup(
+                state.hearth, state.hearthAddresses, me.takeIf { signedIn }, signingOut,
+                onSignIn = viewModel::signIn,
+                onOpenPage = viewModel::openSignInPage,
+                onCancel = viewModel::cancelSignIn,
+                onSignOut = {
+                    viewModel.signOut { name ->
+                        Toast.makeText(context, "Couldn't tell Tailscale. In its admin console, remove $name", Toast.LENGTH_LONG).show()
+                    }
+                },
+            )
+
+            SectionHeader("Tailscale app")
+            PhoneGroup(state.phone, me.takeIf { !signedIn }, viewModel::openTailscaleApp)
 
             SectionHeader("Server")
             when (val server = state.server) {
@@ -229,7 +306,7 @@ fun TailscaleScreen(
 
                 ServerTailscale.NotInstalled -> Notice(
                     "Tailscale wasn't found on this server, either installed on it or running as an app. " +
-                        "With Tailscale on the server and on this phone, Hearth can reach the server from anywhere.",
+                        "With Tailscale on the server, and Hearth or this phone signed in to it, you can reach the server from anywhere.",
                 )
 
                 is ServerTailscale.Unavailable -> Notice(server.message, onOpenTerminal.takeIf { server.needsSignIn })
@@ -261,10 +338,17 @@ internal fun connectionSummary(host: String, state: TailscaleState, me: Tailscal
     val viaTailscale = state.route == ServerRoute.Tailscale
     // The server answering over SSH shows the address works, whatever the phone's VPN looks like from here.
     val reached = state.server is ServerTailscale.Ready
+    val problem = state.hearth.problem
     return when {
-        viaTailscale && !state.phone.on && !reached -> ConnectionSummary(
+        viaTailscale && state.hearthAddresses.isNotEmpty() && problem != null && !reached -> ConnectionSummary(
+            "Hearth isn't connected to Tailscale",
+            problem.messageBySignIn,
+            ConnectionSummary.Kind.Problem,
+        )
+
+        viaTailscale && state.ownAddresses.isEmpty() && !reached -> ConnectionSummary(
             "Tailscale looks off on this phone",
-            "$host is a Tailscale address. Turn Tailscale on to reach the server.",
+            "$host is a Tailscale address. Sign in to Tailscale here or turn on the Tailscale app to reach the server.",
             ConnectionSummary.Kind.Problem,
         )
 
@@ -305,6 +389,94 @@ private fun ConnectionCard(summary: ConnectionSummary) {
                 Text(summary.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+/** Hearth's own Tailscale: signing in and out, and how it's doing in between. [me] is how the server sees it. */
+@Composable
+private fun HearthGroup(
+    hearth: TailnetState,
+    addresses: List<String>,
+    me: TailscaleDevice?,
+    signingOut: Boolean,
+    onSignIn: () -> Unit,
+    onOpenPage: () -> Unit,
+    onCancel: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Sign out of Tailscale?") },
+        text = { Text("Hearth leaves your tailnet. To reach servers by their Tailscale address, sign in again or turn on the Tailscale app.") },
+        confirmButton = {
+            TextButton(onClick = { confirm = false; onSignOut() }) { Text("Sign out", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+    )
+
+    val waiting = hearth.phase in setOf(TailnetPhase.Starting, TailnetPhase.SignIn, TailnetPhase.Approval)
+    when {
+        signingOut -> ListGroup {
+            ListRow("Signing out…", leading = { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) })
+        }
+
+        waiting -> ListGroup {
+            ListRow(signInText(hearth.phase), leading = { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) })
+            if (hearth.phase == TailnetPhase.SignIn) ListRow("Open the page again", onClick = onOpenPage)
+            if (hearth.phase == TailnetPhase.Approval) ListRow("Sign out", titleColor = MaterialTheme.colorScheme.error, onClick = { confirm = true })
+            else ListRow("Cancel", onClick = onCancel)
+        }
+
+        hearth.phase == TailnetPhase.Off -> HearthCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(CardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Sign in here and Hearth joins your tailnet as a device of its own. It reaches your server without the Tailscale app, " +
+                        "and nothing else on the phone goes through it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilledTonalButton(onClick = onSignIn) {
+                    Icon(Icons.Rounded.Hub, null, Modifier.size(18.dp))
+                    Text("Sign in with Tailscale", Modifier.padding(start = 8.dp))
+                }
+            }
+        }
+
+        else -> HearthFacts(hearth, addresses, me, onSignIn, onSignOut = { confirm = true })
+    }
+    hearth.problem?.takeIf { !signingOut }?.let { GroupFootnote(it.messageBySignIn, color = MaterialTheme.colorScheme.error) }
+}
+
+@Composable
+private fun HearthFacts(hearth: TailnetState, addresses: List<String>, me: TailscaleDevice?, onSignIn: () -> Unit, onSignOut: () -> Unit) {
+    val status = hearth.status
+    val self = status?.self
+    val ended = hearth.signInEnded
+    ListGroup {
+        InfoRow(
+            "Tailscale",
+            when {
+                ended -> "Signed out"
+                hearth.problem != null -> "Not connected"
+                status != null -> "Connected"
+                else -> "Connecting"
+            },
+            dot = when {
+                hearth.problem != null -> MaterialTheme.hearth.bad
+                status != null -> MaterialTheme.hearth.good
+                else -> MaterialTheme.hearth.warn
+            },
+        )
+        if (self != null) InfoRow("Name", self.name)
+        addresses.forEach { InfoRow(addressLabel(it), it, copy = true) }
+        if (me != null) InfoRow("Path to the server", pathText(me))
+        status?.tailnet?.let { InfoRow("Tailnet", it) }
+        // A tailnet is often named after the account, and then one row says both.
+        status?.account?.takeIf { it != status.tailnet }?.let { InfoRow("Account", it) }
+        if (!ended) self?.keyExpiry?.let { InfoRow("Sign-in expires", formatDate(it)) }
+        if (ended) ListRow("Sign in again", icon = Icons.Rounded.Hub, onClick = onSignIn)
+        ListRow("Sign out", titleColor = MaterialTheme.colorScheme.error, onClick = onSignOut)
     }
 }
 

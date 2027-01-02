@@ -1,6 +1,7 @@
 package dev.hearth.casaos
 
 import android.app.Application
+import android.content.Context
 import android.widget.Toast
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -14,6 +15,7 @@ import dev.hearth.casaos.alerts.AlertNotifications
 import dev.hearth.casaos.alerts.AlertSchedule
 import dev.hearth.casaos.alerts.PrefsAlertStorage
 import dev.hearth.casaos.data.AlertStore
+import dev.hearth.casaos.data.AndroidTailnetPhone
 import dev.hearth.casaos.data.AppLock
 import dev.hearth.casaos.data.CasaClient
 import dev.hearth.casaos.data.DocumentRef
@@ -22,18 +24,27 @@ import dev.hearth.casaos.data.ImageRegistry
 import dev.hearth.casaos.data.LanServerFinder
 import dev.hearth.casaos.data.Launcher
 import dev.hearth.casaos.data.MeteredNetwork
+import dev.hearth.casaos.data.NativeTailnetEngine
 import dev.hearth.casaos.data.PhoneFiles
 import dev.hearth.casaos.data.Places
 import dev.hearth.casaos.data.PhoneTailscaleReader
 import dev.hearth.casaos.data.PrefsStore
 import dev.hearth.casaos.data.SavedUploads
+import dev.hearth.casaos.data.SecretBox
 import dev.hearth.casaos.data.ServerProfile
 import dev.hearth.casaos.data.SessionStore
 import dev.hearth.casaos.data.SharedFiles
+import dev.hearth.casaos.data.SharedPrefsKeyValue
 import dev.hearth.casaos.data.SshProfileStore
+import dev.hearth.casaos.data.SshRoute
+import dev.hearth.casaos.data.Tailnet
+import dev.hearth.casaos.data.TailnetServerFinder
 import dev.hearth.casaos.data.ThumbnailDownload
+import dev.hearth.casaos.data.WebDownload
+import dev.hearth.casaos.data.WebDownloader
 import dev.hearth.casaos.data.WebLogins
 import dev.hearth.casaos.data.Transfers
+import dev.hearth.casaos.data.WebTailnet
 import dev.hearth.casaos.data.serverLabel
 import dev.hearth.casaos.files.PhotoThumbnailFetcher
 import dev.hearth.casaos.files.SaveUploadWorker
@@ -50,9 +61,12 @@ import dev.hearth.casaos.widget.WidgetOptionsStore
 import dev.hearth.casaos.widget.WidgetServerChoices
 import dev.hearth.casaos.widget.WidgetStatsStore
 import dev.hearth.casaos.widget.WidgetTarget
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -63,6 +77,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import okhttp3.Call
+import okhttp3.Connection
+import okhttp3.ConnectionPool
+import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.File
@@ -72,14 +90,53 @@ import java.util.concurrent.CountDownLatch
 class AppContainer(private val app: Application) {
     val session = SessionStore(app)
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Hearth's own place on the user's tailnet, for reaching the server without the Tailscale app. */
+    val tailnet = Tailnet(
+        SharedPrefsKeyValue(app.getSharedPreferences("tailnet", Context.MODE_PRIVATE)),
+        SecretBox(),
+        NativeTailnetEngine,
+        AndroidTailnetPhone(app),
+        scope,
+        servers = { session.profiles.value.map { it.baseUrl } },
+    )
+
+    /** Connections kept open for the next request. */
+    private val connections = ConnectionPool(5, 30, TimeUnit.SECONDS)
+    @Volatile private var closing: Job? = null
+
     /** Shared by every server's client, so they share connections and threads. */
-    private val http = OkHttpClient()
+    private val http = OkHttpClient.Builder()
+        .socketFactory(tailnet.sockets)
+        .dns(tailnet.dns)
+        .connectionPool(connections)
+        .eventListener(object : EventListener() {
+            override fun connectionReleased(call: Call, connection: Connection) = letTailnetRest()
+        })
+        .build()
+
+    /**
+     * With Hearth out of sight, closes its connections once they haven't been used for a second: one that's kept
+     * open keeps the tailnet device from resting.
+     */
+    private fun letTailnetRest() {
+        if (!tailnet.signedIn.value || inFront()) return
+        closing?.cancel()
+        closing = scope.launch(Dispatchers.IO) {
+            delay(1_000)
+            connections.evictAll()
+        }
+    }
 
     /** Follows whichever server is being shown. Used to sign in, and for images. */
     val client = CasaClient(session, http)
 
     /** Finds CasaOS servers on the local network for the sign-in page. */
     val finder = LanServerFinder(app, http)
+
+    /** Finds them on the tailnet, once Hearth is signed in to Tailscale. */
+    val tailnetFinder = TailnetServerFinder(tailnet, http)
 
     private val clients = ConcurrentHashMap<String, CasaClient>()
 
@@ -139,8 +196,6 @@ class AppContainer(private val app: Application) {
     fun widgetServer(widgetId: Int): String? =
         WidgetTarget.of(widgetChoices.choices.value[widgetId], session.session.value, session.profiles.value).serverId
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-
     /** Whether the phone is on mobile data, where thumbnails go easy on data. */
     private val network = MeteredNetwork(app)
 
@@ -155,6 +210,20 @@ class AppContainer(private val app: Application) {
         keepAlive = { TransferService.start(app) },
         onOutcome = { TransferNotifications.result(app, it) },
     )
+
+    /** Opens pages on the tailnet in the in-app browser. */
+    val webTailnet = WebTailnet(tailnet, phoneTailscale, ::downloadFromWeb)
+    private val webDownloader = WebDownloader(app, http)
+
+    private fun downloadFromWeb(file: WebDownload) {
+        fun say(message: String) = Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+        val name = file.name
+        val started = transfers.start("Downloading $name", "Download failed", onMessage = ::say) { progress ->
+            webDownloader.save(file, progress::update)
+            "Saved $name to Downloads/Hearth"
+        }
+        say(if (started) "Downloading $name" else "Wait for the current transfer to finish")
+    }
 
     /** What other apps save through Android Files, kept on the phone until the server has it. */
     val saves = SavedUploads(
@@ -171,9 +240,18 @@ class AppContainer(private val app: Application) {
     init {
         // The locks count time away from the whole app, so moving between its screens or rotating doesn't lock it.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = locks.forEach { it.onForeground() }
-            override fun onStop(owner: LifecycleOwner) = locks.forEach { it.onBackground() }
+            override fun onStart(owner: LifecycleOwner) {
+                locks.forEach { it.onForeground() }
+                tailnet.setFront(true)
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                locks.forEach { it.onBackground() }
+                tailnet.setFront(false)
+                letTailnetRest()
+            }
         })
+        SshRoute.tailnet = tailnet
         // Signing out of a server removes its logins from the phone, SSH included (whatever triggered it).
         scope.launch {
             var before: List<ServerProfile>? = null // unknown until the first value
@@ -182,6 +260,7 @@ class AppContainer(private val app: Application) {
                 before = now
                 if (prev == null) return@collect
                 ServerDocumentsProvider.serversChanged(app)
+                tailnet.serversChanged()
                 // A removed server's own Home arrangement and app shortcuts go with it.
                 prev.filter { was -> now.none { it.id == was.id } }.forEach {
                     prefs.setOwnHomeLayout(it.id, false)

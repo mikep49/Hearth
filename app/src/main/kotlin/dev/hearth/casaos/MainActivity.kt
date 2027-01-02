@@ -21,8 +21,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.lifecycleScope
 import dev.hearth.casaos.ui.components.PillTab
 import dev.hearth.casaos.ui.components.PillTabs
+import dev.hearth.casaos.ui.components.openSignInPage
+import dev.hearth.casaos.ui.components.tryStartActivity
 import dev.hearth.casaos.ui.settings.AppearanceScreen
 import dev.hearth.casaos.ui.settings.CustomizeHomeScreen
 import dev.hearth.casaos.ui.theme.LocalUiStyle
@@ -131,6 +135,7 @@ import dev.hearth.casaos.ui.terminal.TerminalViewModel
 import dev.hearth.casaos.ui.theme.HearthTheme
 import dev.hearth.casaos.ui.theme.isDark
 import dev.hearth.casaos.ui.web.WebAppScreen
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -146,6 +151,9 @@ open class MainActivity : FragmentActivity() {
     /** Out of sight since it was last in front, such as behind another app. */
     private var hidden = false
 
+    /** Tailscale's sign-in page was opened from here, and covers Hearth. */
+    private var signInPageOpen = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -156,6 +164,23 @@ open class MainActivity : FragmentActivity() {
             LauncherShortcuts.publish(this)
         }
         val homeScreen = this is HomeActivity
+        // Signing in to Tailscale happens on its own page in the browser, over Hearth, and ends back in Hearth.
+        lifecycleScope.launch {
+            container.tailnet.signInPage.collect {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    signInPageOpen = true
+                    openSignInPage(it)
+                }
+            }
+        }
+        lifecycleScope.launch {
+            container.tailnet.signInFinished.collect {
+                if (!signInPageOpen || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@collect
+                val back = Intent(this@MainActivity, this@MainActivity.javaClass)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                tryStartActivity(back)
+            }
+        }
         setContent {
             val theme by container.theme.settings.collectAsStateWithLifecycle()
             val dark = theme.isDark()
@@ -181,6 +206,7 @@ open class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         hidden = false
+        signInPageOpen = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -245,7 +271,7 @@ private fun Root(container: AppContainer, homeScreen: Boolean, homePressed: Flow
             val context = LocalContext.current
             ConnectScreen(
                 viewModel(key = "connect|${last?.id}", factory = viewModelFactory {
-                    initializer { ConnectViewModel(container.client, last, container.finder) }
+                    initializer { ConnectViewModel(container.client, last, container.finder, container.tailnet, container.tailnetFinder) }
                 }),
                 saved = profiles,
                 onSwitch = { container.session.switchTo(it.id) },
@@ -302,7 +328,8 @@ private fun MainShell(
     // How Hearth reaches the server, for the icon on Home's connection bar. A name such as "casaos" is looked up
     // first, off the main thread, as the Tailscale page does; until then, and if that fails, the name decides.
     val host = remember(session.baseUrl) { session.baseUrl.toHttpUrl().host }
-    val route by produceState(serverRoute(host), host) { value = lookUpServerRoute(host) }
+    val onTailnet by container.tailnet.signedIn.collectAsStateWithLifecycle()
+    val route by produceState(serverRoute(host), host, onTailnet) { value = lookUpServerRoute(host, container.tailnet) }
     // The server switcher, and the "Add a server" page (with a saved server to sign in to again, if any).
     var serversOpen by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
@@ -314,7 +341,14 @@ private fun MainShell(
         addCount++
         adding = true
     }
-    val openAppsIn by container.prefs.openAppsIn.collectAsStateWithLifecycle()
+    val openAppsSetting by container.prefs.openAppsIn.collectAsStateWithLifecycle()
+    // Apps on a server that only Hearth can reach, through its own Tailscale, can't open in the browser.
+    var onlyHere by remember(session.baseUrl, onTailnet) { mutableStateOf(container.webTailnet.onlyHere(session.baseUrl)) }
+    LifecycleResumeEffect(session.baseUrl, onTailnet) {
+        onlyHere = container.webTailnet.onlyHere(session.baseUrl)
+        onPauseOrDispose {}
+    }
+    val openAppsIn = if (onlyHere) OpenAppsIn.Hearth else openAppsSetting
     val homeLayouts by container.prefs.homeLayouts.collectAsStateWithLifecycle()
     val homeLayout = homeLayouts.of(session.id)
     val appShortcuts by container.prefs.appShortcuts.collectAsStateWithLifecycle()
@@ -517,6 +551,7 @@ private fun MainShell(
                                         container.transfers, server = session.id, inFront = container::inFront,
                                         thumbnailDownload = container.thumbnailDownload,
                                         folderChanges = container.folderChanges.filter { it.server == session.id }.map { it.dir },
+                                        tailnet = container.tailnet,
                                     )
                                 }
                             })
@@ -549,6 +584,7 @@ private fun MainShell(
                                 onOpenNotifications = { notificationsOpen = true },
                                 onOpenSecurity = { securityOpen = true },
                                 tailscale = container.phoneTailscale,
+                                tailnet = container.tailnet,
                                 onOpenTailscale = { tailscaleOpen = true },
                                 launcher = container.launcher,
                             )
@@ -566,7 +602,10 @@ private fun MainShell(
                 container.appsLock, container.lock, webApp.orEmpty().ifBlank { "This app" }, Modifier.fillMaxSize(),
                 onBack = close, lockScreen = appLockScreen,
             ) {
-                WebAppScreen(webApp.orEmpty(), url, container.webLogins, onClose = close, Modifier.fillMaxSize(), iconUrl = webIcon, strict = strict)
+                WebAppScreen(
+                    webApp.orEmpty(), url, container.webLogins, container.webTailnet, onClose = close, Modifier.fillMaxSize(),
+                    iconUrl = webIcon, strict = strict,
+                )
             }
         }
 
@@ -647,7 +686,9 @@ private fun MainShell(
         val tailscaleFactory = viewModelFactory {
             initializer {
                 val server = session.baseUrl.toHttpUrl().host
-                TailscaleViewModel(server, TailscaleSource({ container.ssh.loadForReading(server) }, container.ssh), container.phoneTailscale)
+                TailscaleViewModel(
+                    server, TailscaleSource({ container.ssh.loadForReading(server) }, container.ssh), container.phoneTailscale, container.tailnet,
+                )
             }
         }
         if (tailscaleOpen) {
@@ -707,7 +748,7 @@ private fun MainShell(
             val prefill = addingPrefill?.let { id -> profiles.firstOrNull { it.id == id } }
             // A new key each time it opens, so it starts empty rather than where the last one left off.
             val vm: ConnectViewModel = viewModel(key = "connect-add$addCount", factory = viewModelFactory {
-                initializer { ConnectViewModel(container.client, prefill, container.finder) }
+                initializer { ConnectViewModel(container.client, prefill, container.finder, container.tailnet, container.tailnetFinder) }
             })
             ConnectScreen(vm, onClose = { adding = false })
         }

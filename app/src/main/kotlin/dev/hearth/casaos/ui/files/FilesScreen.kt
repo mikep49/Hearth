@@ -28,6 +28,8 @@ import androidx.compose.ui.semantics.Role
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import dev.hearth.casaos.data.Tailnet
+import dev.hearth.casaos.data.TailnetException
 import dev.hearth.casaos.data.ThumbnailDownload
 import dev.hearth.casaos.data.hasThumbnail
 import dev.hearth.casaos.files.PhotoThumbnail
@@ -225,6 +227,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 private const val ROOT = "/DATA"
 
@@ -285,6 +288,8 @@ class FilesViewModel(
     val thumbnailDownload: StateFlow<ThumbnailDownload>,
     /** Folders on this server that got new files from outside this screen, such as from a share. */
     folderChanges: Flow<String> = emptyFlow(),
+    /** Hearth's own Tailscale, which the media player has to be pointed at. */
+    private val tailnet: Tailnet? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(FilesState())
     val state: StateFlow<FilesState> = _state.asStateFlow()
@@ -857,8 +862,15 @@ class FilesViewModel(
     fun thumbnail(entry: FileEntry, download: ThumbnailDownload): PhotoThumbnail? =
         if (hasThumbnail(entry)) PhotoThumbnail(fileUrl(entry), entry, download) else null
 
-    suspend fun streamHeaders(): Result<Map<String, String>> =
-        try { Result.success(client.authHeadersForStreaming()) } catch (e: CasaException) { Result.failure(e) }
+    /** The address and headers to play [entry] with. */
+    suspend fun stream(entry: FileEntry): Result<Pair<String, Map<String, String>>> = try {
+        val headers = client.authHeadersForStreaming()
+        Result.success(tailnet?.forPlayer(fileUrl(entry).toHttpUrl(), headers) ?: (fileUrl(entry) to headers))
+    } catch (e: CasaException) {
+        Result.failure(e)
+    } catch (e: TailnetException) {
+        Result.failure(e)
+    }
 
     suspend fun readText(entry: FileEntry): Result<String> = try {
         val bytes = client.readStart(entry.path, TEXT_PREVIEW_BYTES)

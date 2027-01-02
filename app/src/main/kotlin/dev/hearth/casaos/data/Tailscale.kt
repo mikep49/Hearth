@@ -249,6 +249,10 @@ suspend fun lookUpServerRoute(
     return serverRoute(host, resolved)
 }
 
+/** [lookUpServerRoute], with what Hearth's own [tailnet] knows: a name such as "casaos" may be a device on it. */
+suspend fun lookUpServerRoute(host: String, tailnet: Tailnet): ServerRoute =
+    if (tailnet.handles(host)) ServerRoute.Tailscale else lookUpServerRoute(host)
+
 /** Whether [host] is an address already, so there's nothing to look up. */
 fun isIpAddress(host: String): Boolean = ipv4Parts(host) != null || ':' in host
 

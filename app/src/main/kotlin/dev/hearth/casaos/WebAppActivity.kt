@@ -55,7 +55,7 @@ class WebAppActivity : FragmentActivity() {
                         val strict by container.prefs.strictBrowser.collectAsStateWithLifecycle()
                         PartLockGate(container.appsLock, container.lock, name, Modifier.fillMaxSize(), onBack = ::finishAndRemoveTask) {
                             WebAppScreen(
-                                name, url, container.webLogins, onClose = ::finishAndRemoveTask, Modifier.fillMaxSize(),
+                                name, url, container.webLogins, container.webTailnet, onClose = ::finishAndRemoveTask, Modifier.fillMaxSize(),
                                 standalone = true, strict = strict,
                             )
                         }

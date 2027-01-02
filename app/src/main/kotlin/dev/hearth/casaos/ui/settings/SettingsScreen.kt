@@ -65,6 +65,7 @@ import dev.hearth.casaos.data.PhoneTailscaleReader
 import dev.hearth.casaos.data.PowerAction
 import dev.hearth.casaos.data.PrefsStore
 import dev.hearth.casaos.data.SessionStore
+import dev.hearth.casaos.data.Tailnet
 import dev.hearth.casaos.data.ThumbnailDownload
 import dev.hearth.casaos.report.SavedReport
 import dev.hearth.casaos.report.ServerReports
@@ -237,6 +238,7 @@ fun SettingsScreen(
     onOpenNotifications: () -> Unit,
     onOpenSecurity: () -> Unit,
     tailscale: PhoneTailscaleReader,
+    tailnet: Tailnet,
     onOpenTailscale: () -> Unit,
     launcher: Launcher,
 ) {
@@ -371,7 +373,7 @@ fun SettingsScreen(
         }
 
         Section("Network") {
-            ListGroup { TailscaleRow(tailscale, onOpenTailscale) }
+            ListGroup { TailscaleRow(tailscale, tailnet, onOpenTailscale) }
         }
 
         Section("Server") {

@@ -23,6 +23,8 @@ To get updates as they come out, add Hearth to [Obtainium](https://obtainium.imr
 
 Sign in with your server's address (for example `192.168.1.20` or `casaos.local`) and the same login you use for the CasaOS dashboard. Hearth can also find CasaOS servers on your Wi-Fi for you. On ReCasaOS, two-factor sign-in works too: Hearth asks for the code after your password.
 
+To use Hearth away from home, install [Tailscale](https://tailscale.com) on the server, tap **Sign in with Tailscale** on Hearth's sign-in page, and pick your server from the ones it finds. The phone doesn't need the Tailscale app.
+
 ## Features
 
 | | |
@@ -35,7 +37,7 @@ Sign in with your server's address (for example `192.168.1.20` or `casaos.local`
 | **Terminal** | An SSH shell with password or key sign-in, several sessions at once, saved one-tap commands, copy and paste, extra keys and a one-tap server update |
 | **Servers** | Save several servers and switch between them |
 | **Server report** | A PDF of your server, fastfetch style: OS, hardware, usage, drives and apps, with a summary of anything that needs a look |
-| **Tailscale** | See whether you reach the server through Tailscale, directly or relayed, and the other devices on your tailnet |
+| **Tailscale** | Sign in to Tailscale inside Hearth and reach your server from anywhere, without the Tailscale app or a VPN on the phone. See whether you reach the server directly or relayed, and the other devices on your tailnet |
 | **Alerts** | Optional notifications when a server goes offline, storage is nearly full, an app stops or an update is out |
 | **Lock** | Optional fingerprint, face or PIN lock, for all of Hearth or just the terminal and apps |
 | **Widget** | Your server's stats on the home screen |
@@ -47,7 +49,7 @@ Sign in with your server's address (for example `192.168.1.20` or `casaos.local`
 
 ## Security
 
-CasaOS uses plain HTTP by default, so your password isn't encrypted on the network. Use Hearth on your home network, or connect through a VPN such as Tailscale or WireGuard when you're away. ReCasaOS also serves HTTPS, but with a certificate it makes itself, which Android doesn't trust: use its `http://` address in Hearth, or give it a certificate from a trusted authority.
+CasaOS uses plain HTTP by default, so your password isn't encrypted on the network. Use Hearth on your home network, or connect through Tailscale, which Hearth can sign in to by itself, or a VPN such as WireGuard when you're away. ReCasaOS also serves HTTPS, but with a certificate it makes itself, which Android doesn't trust: use its `http://` address in Hearth, or give it a certificate from a trusted authority.
 
 Your logins are stored encrypted on the phone and left out of backups, and the terminal uses SSH, which is always encrypted. Hearth has no ads, no analytics and no account of its own.
 
@@ -59,6 +61,8 @@ Open the project in Android Studio and press **Run**, or from the command line:
 ./gradlew :app:assembleDebug
 ```
 
+Besides the Android SDK, that takes [Go](https://go.dev/dl) and the Android NDK, for the Tailscale part. See [Building](docs/how-it-works.md#building).
+
 ## Learn more
 
 [How Hearth works](docs/how-it-works.md) explains each feature in detail, the CasaOS API calls Hearth makes and what's different on ReCasaOS, its security measures, and how to build and test it.
@@ -69,4 +73,4 @@ Hearth is an unofficial app and isn't affiliated with CasaOS, IceWhale or ReCasa
 
 ## License
 
-Hearth is released under the [MIT License](LICENSE). It ships the Google Sans Flex font, which is under the [SIL Open Font License 1.1](fonts/GoogleSansFlex-OFL.txt).
+Hearth is released under the [MIT License](LICENSE). It ships the Google Sans Flex font, which is under the [SIL Open Font License 1.1](fonts/GoogleSansFlex-OFL.txt), and [Tailscale's open source library](https://github.com/tailscale/tailscale), which is under the BSD 3-Clause License; [its license and those of the code it uses](tailnet/LICENSES.txt) come with the source. Tailscale is a registered trademark of Tailscale Inc., which has nothing to do with Hearth.

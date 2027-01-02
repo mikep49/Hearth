@@ -7,6 +7,7 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -16,6 +17,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -208,6 +210,24 @@ class SshRunner private constructor(private val session: Session) : Closeable {
 
 private const val TIMEOUT_MS = 12_000
 
+/**
+ * Opens SSH connections through Hearth's own Tailscale to the servers it [Tailnet.handles], and none to those that are
+ * [left behind][Tailnet.isLeftBehind].
+ */
+internal object SshRoute {
+    /** Set when the app starts. Without it, every connection is a direct one. */
+    @Volatile var tailnet: Tailnet? = null
+
+    /** How to open the connection to [host], or null for JSch's own way, straight from the phone. */
+    fun to(host: String): SocketFactory? = tailnet?.takeIf { it.handles(host) || it.isLeftBehind(host) }?.let(::ThroughTailnet)
+
+    private class ThroughTailnet(private val tailnet: Tailnet) : SocketFactory {
+        override fun createSocket(host: String, port: Int): Socket = tailnet.connect(host, port, TIMEOUT_MS)
+        override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
+        override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
+    }
+}
+
 /** Signs in, then hands the session to [setUp]. The session is closed if either step fails. */
 private suspend fun <T> connectSession(
     host: String,
@@ -240,6 +260,7 @@ private suspend fun <T> connectSession(
         // Only the key: falling back to asking for a password would hide that the key was refused.
         is SshAuth.Key -> session.setConfig("PreferredAuthentications", "publickey")
     }
+    SshRoute.to(host)?.let(session::setSocketFactory)
     session.serverAliveInterval = 30_000 // keeps NAT/Wi-Fi idle timeouts from silently dropping the connection
     // JSch's connect blocks and ignores interruption, so cancelling the caller has to close the socket.
     val cancel = currentCoroutineContext().job.invokeOnCompletion { if (it != null) session.disconnect() }
@@ -268,7 +289,8 @@ private fun mapError(e: JSchException, keys: TofuHostKeys, auth: SshAuth): SshEx
         )
     }
     return SshException.Network(
-        when (e.cause) {
+        when (val cause = e.cause) {
+            is TailnetException -> cause.message.orEmpty()
             is java.net.UnknownHostException -> "Couldn't find that server on the network"
             is java.net.ConnectException -> "Couldn't connect. Is SSH enabled on the server, and is the port right?"
             is java.net.SocketTimeoutException -> "The server took too long to respond"

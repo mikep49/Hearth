@@ -32,6 +32,7 @@ import dev.hearth.casaos.data.DRIVES_EVERY_MS
 import dev.hearth.casaos.data.ServerProfile
 import dev.hearth.casaos.data.TOTAL_STORAGE
 import dev.hearth.casaos.data.evaluateAlerts
+import dev.hearth.casaos.data.tailnetProblem
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -82,8 +83,9 @@ class AlertWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     } catch (e: CasaException.Parse) {
         null
     } catch (e: CasaException) {
-        // Can't connect, or CasaOS answers with an error (e.g. its gateway is up but its services aren't).
-        AlertReading.Offline
+        // Can't connect, or CasaOS answers with an error (e.g. its gateway is up but its services aren't). Unless
+        // it's this phone that isn't on the tailnet, which says nothing about the server.
+        if (e.tailnetProblem?.onThisPhone == true) null else AlertReading.Offline
     }
 }
 

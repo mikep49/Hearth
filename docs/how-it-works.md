@@ -18,6 +18,7 @@ Hearth runs on Android 10 or later, phones and tablets.
 - Sign in with the server address and your CasaOS login. Tokens are encrypted with an Android Keystore key and refreshed automatically.
 - On a ReCasaOS account with two-factor sign-in, Hearth then asks for the 6-digit code from your authenticator app, or one of your recovery codes (**Use a recovery code**). The code has to be entered within 5 minutes of the password; after that, the password is asked for again.
 - The sign-in page looks for CasaOS servers on your Wi-Fi when it opens, or when you tap **Find servers on this network**. It tries `casaos.local` and every address on the phone's subnet (at most 254) on port 80. Tap a result to fill in the address. If it finds exactly one and you haven't typed anything, it fills it in for you.
+- **Sign in with Tailscale** on the same page is for a server that isn't on your Wi-Fi: see [Tailscale](#tailscale). Once you're signed in, Hearth looks for CasaOS on your tailnet's devices too, and lists what it finds with the others.
 - You can save more than one server. Each one keeps its own encrypted login. Switch servers from the bar under the greeting on Home or from Settings, where you can also add and remove servers. A signed-out server opens the sign-in form already filled in.
 - **Sign out** ends the current login but keeps the server in your list. It also forgets that server's SSH password and key, its widget reading and every login saved in the in-app browser.
 
@@ -108,12 +109,25 @@ Hearth runs on Android 10 or later, phones and tablets.
 
 ### Tailscale
 
-- **Settings › Tailscale** shows how Hearth reaches the server, Tailscale on this phone, and Tailscale on the server. The row in Settings says whether Tailscale is on, with the phone's Tailscale address.
+**Hearth's own Tailscale.** Hearth can be a device on your tailnet by itself, so the phone needs neither the Tailscale app nor its VPN:
+
+- Tap **Sign in with Tailscale** on the sign-in page or in Settings › Tailscale. Tailscale's own page opens in a browser tab over Hearth, where you sign in the way you always do. Hearth never sees that login. Then Hearth is listed among your devices as `hearth-` and the phone's model, and if your tailnet has an admin approve new devices, it waits for that.
+- From then on, Hearth reaches addresses on your tailnet through it: `100.x` addresses, `.ts.net` names, and the short names of your devices, such as `casaos`. That goes for all of Hearth: Home, Apps, Files with its previews and videos, the terminal, apps opened inside Hearth, widgets and alerts. Everything else connects as before, and nothing outside Hearth uses it. It works next to another VPN, or next to the Tailscale app.
+- The server itself has to be on the tailnet. A server that's only reachable through another device's subnet router isn't supported; the Tailscale app does that.
+- The phone's browser isn't on the tailnet, so while only Hearth is, apps open inside Hearth whatever **Open apps in** says, and files you download from them are saved by Hearth in `Downloads/Hearth`.
+- It's made to go easy on the battery. Nothing of it runs until you sign in. After that it connects when something in Hearth needs it, which takes a second or so, and disconnects a few seconds after Hearth leaves the screen, unless a transfer or a terminal is still open.
+- A sign-in lasts as long as your tailnet says, 180 days unless you changed it. When it ends, Hearth says so and offers to sign in again. To avoid that, turn off key expiry for the device in Tailscale's admin console.
+- **Sign out** in Settings › Tailscale takes Hearth off the tailnet and deletes its login from the phone. Signing out of a CasaOS server doesn't.
+- After that, Hearth doesn't connect to the servers you had saved by their `100.x` or `.ts.net` address, unless the Tailscale app takes it there. Without Tailscale, another machine could be at that address and would be sent your login. That goes for the terminal and for apps opened inside Hearth too: a page of theirs that's still open is closed, and no other `http://` address on a tailnet opens there either. To have Hearth connect anyway, for example because your router is on the tailnet, remove the server and add it again. Servers with an `https://` address are left out of this, since their certificate shows who they are. Apps on them with an `http://` address aren't.
+
+**The Tailscale page:**
+
+- **Settings › Tailscale** shows how Hearth reaches the server, Hearth's own Tailscale, the Tailscale app on this phone, and Tailscale on the server. The row in Settings says whether Hearth is signed in or the Tailscale app is on, with the Tailscale address.
 - The card at the top says whether Hearth reaches the server through Tailscale, on your local network or some other way. It goes by the address you signed in with: a `100.x` Tailscale address, a `.ts.net` name, or a name that looks up to one, counts as Tailscale. Through Tailscale, it also says whether the phone and the server talk directly or through one of Tailscale's relays, which is slower. If the address is a Tailscale one and Tailscale looks off on the phone, it says so.
-- **This phone:** whether Tailscale is on, the phone's Tailscale addresses, its name on the tailnet, how much it has sent to and received from the server, and a button that opens the Tailscale app. The Tailscale app shares nothing with other apps, so Hearth reads the addresses from Android's VPN state. The name and the figures come from the server, so they need the sign-in below.
+- **Tailscale app:** whether it's on, the phone's Tailscale addresses, its name on the tailnet, how much it has sent to and received from the server, and a button that opens the Tailscale app. The Tailscale app shares nothing with other apps, so Hearth reads the addresses from Android's VPN state. The name and the figures come from the server, so they need the sign-in below.
 - **Server:** whether Tailscale is connected, stopped or signed out, the server's name, Tailscale addresses and MagicDNS name (tap one to copy it), the tailnet, whether the server uses or offers an exit node, the subnets it shares, when its sign-in expires, the Tailscale version, and any problems Tailscale reports. **Other devices** lists the rest of the tailnet with each device's address and whether it's online. Tap a device to copy its address.
 - CasaOS knows nothing about Tailscale, so the server's side is read with `tailscale status --json` over SSH. Like the Task manager, it uses your sign-in from the Terminal tab, until Hearth closes or for good with an SSH key or **Remember password**. Hearth looks for Tailscale installed on the server itself first, then for a running Docker container whose image is Tailscale's (how the app from an app store runs), using `sudo` for Docker if your account isn't in the `docker` group. It reads every five seconds while the page is open, and closes its SSH connection when you leave it.
-- The page only shows things. It doesn't turn Tailscale on or off, on the phone or on the server.
+- Apart from signing Hearth in and out, the page only shows things. It doesn't turn Tailscale on or off, in the Tailscale app or on the server.
 
 ### Server report
 
@@ -223,7 +237,10 @@ CasaOS expects the raw JWT in the `Authorization` header (no `Bearer`). Endpoint
 
 ## Security
 
-- CasaOS has no TLS by default (and Android doesn't trust ReCasaOS's own certificate, see above), so Hearth allows plain HTTP (`network_security_config.xml`), and your password crosses the network unencrypted. Stay on your home network, or put the server behind HTTPS or a VPN (Tailscale, WireGuard) for remote use.
+- CasaOS has no TLS by default (and Android doesn't trust ReCasaOS's own certificate, see above), so Hearth allows plain HTTP (`network_security_config.xml`), and your password crosses the network unencrypted. Stay on your home network, or use Tailscale (built into Hearth), another VPN, or HTTPS for remote use. What goes over a tailnet is encrypted by Tailscale, with plain HTTP inside.
+- Hearth's place on your tailnet is a set of keys made on the phone. They're saved in one file encrypted with AES-256, whose key is encrypted with the Android Keystore like the CasaOS tokens. The file stays out of backups, and signing out deletes it. Hearth only opens connections: it turns away any that other devices on the tailnet try to open to the phone (Tailscale's "shields up").
+- Inside the phone, Hearth's connections to the tailnet go through a small proxy on `127.0.0.1`. Other apps could find its port, so it asks for a random password that's made up each time and never leaves Hearth's memory.
+- Tailscale's library can send its log to Tailscale, and here that's compiled out. As with any Tailscale device, Tailscale's servers do see the device's name, phone model, Android version and addresses, and pass encrypted traffic along when there's no direct way.
 - SSH is encrypted end to end. On the first connection, Hearth shows the server's host key fingerprint for you to confirm. It uses the same `SHA256:` format as `ssh-keygen -lf`. If the key changes later, Hearth warns you before connecting.
 - A remembered SSH password and a saved SSH key (with its passphrase) are encrypted like the CasaOS tokens and wiped on sign-out. A key made on the phone never leaves it: only its public half can be copied. Signing out also closes any open shell.
 - Programs on the server can't read or change the phone's clipboard. Text only moves when you copy or paste it.
@@ -235,7 +252,13 @@ CasaOS expects the raw JWT in the `Authorization` header (no `Bearer`). Endpoint
 
 ## Building
 
-You need the Android SDK and a JDK, version 21 or newer. Android Studio comes with both.
+You need:
+
+- The Android SDK and a JDK, version 21 or newer. Android Studio comes with both.
+- The Android NDK, in the version that `app/build.gradle.kts` names. Gradle installs it by itself if you've accepted the SDK's licenses; otherwise get it in Android Studio's SDK Manager.
+- [Go](https://go.dev/dl) 1.21 or newer, which fetches the version `tailnet/go.mod` asks for. If `go` isn't on your PATH, say where it is with the `hearth.go` Gradle property or the `HEARTH_GO` environment variable.
+
+Go and the NDK are for Hearth's own Tailscale: the code in `tailnet/` is compiled into `libtailnet.so` for each kind of processor. The first build downloads Tailscale's source and takes a few minutes longer; after that it's only built again when that code changes.
 
 From the command line, create `local.properties` pointing at your SDK. The file is per-machine and isn't committed.
 
@@ -261,9 +284,27 @@ If the headless emulator crashes with the default software renderer, start it wi
 
 The store listing (descriptions, changelogs, icon and screenshots) is in `fastlane/metadata/android/en-US/`. Each release adds `changelogs/<versionCode>.txt`. `docs/social-preview.png` is the picture GitHub shows when the repo is linked, set in the repo's Settings › General › Social preview.
 
+### Trying out Tailscale without an account
+
+`tailnet/testnet` is a pretend tailnet: a page to sign in on, a relay, and a device called `casaos` that passes its ports on to your computer. For example, with something that answers like CasaOS on port 8765:
+
+```
+cd tailnet
+go run ./testnet -host 192.168.1.10 -forward 80=127.0.0.1:8765
+```
+
+The host is your computer's address as the phone or emulator sees it. Then point a debug build of Hearth there, and tap **Sign in with Tailscale**:
+
+```
+echo -n http://192.168.1.10:9123 | adb shell "run-as dev.hearth.casaos sh -c 'cat > files/tailnet-control-url'"
+```
+
+`go test ./...` in `tailnet/` tests the Go side against the same kind of pretend tailnet.
+
 ## Code layout
 
 ```
+tailnet/   Hearth's own Tailscale device, in Go: tsnet behind a proxy on the phone, and a pretend tailnet to test with
 app/src/main/kotlin/dev/hearth/casaos/
   data/    CasaClient (OkHttp + token refresh), Parsers (lenient JSON),
            AppSettings + ComposeYaml (app settings <-> compose YAML),
@@ -276,7 +317,11 @@ app/src/main/kotlin/dev/hearth/casaos/
            Ssh + SshKeys + SshProfileStore (SSH sessions, keys and saved SSH logins),
            SavedSsh (runs commands with the saved SSH login), AppUsage (docker stats over SSH),
            Tailscale (the server's `tailscale status` over SSH, and the phone's VPN addresses),
-           ServerFinder (finding servers on the Wi-Fi), FileSearch, FileSort, FileDownloader,
+           Tailnet (Hearth's own Tailscale: signing in and out, and which connections go through it),
+           TailnetNative + AndroidTailnetPhone (its link to the Go code, and what that needs from the phone),
+           TailnetSockets + WebTailnet (how OkHttp, SSH and the in-app browser use it),
+           ServerFinder (finding servers on the Wi-Fi and the tailnet), FileSearch, FileSort, FileDownloader,
+           WebDownload (files from apps opened in Hearth that the browser can't reach),
            Gallery + GalleryLoader (the gallery's photos, remembered or taken from the search index),
            PhotoThumbnails (a photo's preview from the start of a JPEG, and how much a thumbnail downloads),
            MeteredNetwork (whether the phone is on mobile data, looking under a VPN),
@@ -299,4 +344,4 @@ app/src/main/kotlin/dev/hearth/casaos/
   ui/      theme, components, and one package per screen (screen + ViewModel together)
 ```
 
-Unit tests are in `app/src/test/kotlin/dev/hearth/casaos/`. They cover the parsers, the API client (against a mock HTTP server), the SSH shell, keys, Task manager and Tailscale readings, server reports (against an in-process SSH server), text selection in the terminal, alerts, search, sorting, the app lock and more.
+Unit tests are in `app/src/test/kotlin/dev/hearth/casaos/`. They cover the parsers, the API client (against a mock HTTP server), the SSH shell, keys, Task manager and Tailscale readings, server reports (against an in-process SSH server), text selection in the terminal, alerts, search, sorting, the app lock, Hearth's own Tailscale and more.

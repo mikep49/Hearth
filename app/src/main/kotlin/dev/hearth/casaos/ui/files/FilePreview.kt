@@ -302,15 +302,15 @@ private fun TextPreview(entry: FileEntry, viewModel: FilesViewModel) {
 /** Plays video or audio with the system player, streamed from the server (seeking fetches only what's needed). */
 @Composable
 private fun MediaPreview(entry: FileEntry, viewModel: FilesViewModel, fg: Color) {
-    val headers by produceState<Result<Map<String, String>>?>(null, entry.path) { value = viewModel.streamHeaders() }
+    val stream by produceState<Result<Pair<String, Map<String, String>>>?>(null, entry.path) { value = viewModel.stream(entry) }
     var error by remember { mutableStateOf(false) }
-    val h = headers
+    val s = stream
     when {
-        h == null -> CircularProgressIndicator(color = fg)
-        h.isFailure -> PreviewMessage("Couldn't play this file", h.exceptionOrNull()?.message.orEmpty(), fg)
+        s == null -> CircularProgressIndicator(color = fg)
+        s.isFailure -> PreviewMessage("Couldn't play this file", s.exceptionOrNull()?.message.orEmpty(), fg)
         error -> PreviewMessage("This phone can't play this file", "Try Open with… to play it in another app.", fg)
         else -> {
-            val url = remember(entry.path) { viewModel.fileUrl(entry) }
+            val (url, headers) = s.getOrThrow()
             var view by remember { mutableStateOf<VideoView?>(null) }
             DisposableEffect(Unit) { onDispose { view?.stopPlayback() } }
             Box(Modifier.fillMaxSize().background(Color.Black), Alignment.Center) {
@@ -325,7 +325,7 @@ private fun MediaPreview(entry: FileEntry, viewModel: FilesViewModel, fg: Color)
                             setMediaController(controller)
                             setOnPreparedListener { start(); controller.show(0) }
                             setOnErrorListener { _, _, _ -> error = true; true }
-                            setVideoURI(url.toUri(), h.getOrThrow())
+                            setVideoURI(url.toUri(), headers)
                             view = this
                         }
                     },

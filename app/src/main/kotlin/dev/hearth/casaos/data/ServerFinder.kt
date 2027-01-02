@@ -22,12 +22,15 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
-/** A CasaOS server found on the local network. [address] goes in the sign-in form; [ip] tells duplicates apart. */
-data class FoundServer(val address: String, val ip: String)
+/**
+ * A CasaOS server found on the local network, or on the tailnet ([onTailnet]). [address] goes in the sign-in form;
+ * [ip] tells duplicates apart.
+ */
+data class FoundServer(val address: String, val ip: String, val onTailnet: Boolean = false)
 
-/** Looks for CasaOS servers on the network the phone is on. */
+/** Looks for CasaOS servers on a network the phone is on. */
 interface ServerFinder {
-    /** The servers as they're found, or null when the phone isn't on a Wi-Fi or wired network. */
+    /** The servers as they're found, or null when the phone isn't on such a network. */
     fun find(): Flow<FoundServer>?
 }
 
@@ -82,12 +85,40 @@ class LanServerFinder(private val context: Context, baseClient: OkHttpClient) : 
     }
 }
 
+/** Tries the other devices on the tailnet that are on, through Hearth's own Tailscale, the same way. */
+class TailnetServerFinder(private val tailnet: Tailnet, baseClient: OkHttpClient) : ServerFinder {
+    // The first connection to a device can take a few seconds, while the two find a way to each other.
+    private val probe = CasaProbe(baseClient, connectMs = 6_000, readMs = 4_000, callMs = 12_000)
+
+    override fun find(): Flow<FoundServer>? {
+        if (!tailnet.signedIn.value) return null
+        return channelFlow {
+            tailnet.refresh()
+            val gate = Semaphore(PARALLEL)
+            for (device in mayBeServers(tailnet.state.value.status)) launch {
+                val ip = device.address ?: return@launch
+                val address = device.dnsName ?: ip
+                gate.withPermit { if (probe.isCasaOS("http://$address")) send(FoundServer(address, ip, onTailnet = true)) }
+            }
+        }.flowOn(Dispatchers.IO)
+    }
+
+    private companion object {
+        const val PARALLEL = 12
+    }
+}
+
+/** The devices on the tailnet worth asking: not phones, nor the exit nodes that Tailscale's Mullvad add-on lists by the hundred. */
+internal fun mayBeServers(status: TailscaleStatus?): List<TailscaleDevice> = status?.peers.orEmpty().filter {
+    it.online && it.os?.lowercase() !in setOf("android", "ios", "tvos") && it.dnsName?.endsWith(".mullvad.ts.net") != true
+}
+
 /** Checks whether a base URL is a CasaOS server, using only pages it serves without signing in. */
-class CasaProbe(baseClient: OkHttpClient) {
+class CasaProbe(baseClient: OkHttpClient, connectMs: Long = 500, readMs: Long = 2_000, callMs: Long = 3_000) {
     private val http = baseClient.newBuilder()
-        .connectTimeout(500, TimeUnit.MILLISECONDS)
-        .readTimeout(2, TimeUnit.SECONDS)
-        .callTimeout(3, TimeUnit.SECONDS)
+        .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
+        .readTimeout(readMs, TimeUnit.MILLISECONDS)
+        .callTimeout(callMs, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .followRedirects(false)
         .build()

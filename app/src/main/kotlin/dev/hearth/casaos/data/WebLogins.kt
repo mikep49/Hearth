@@ -86,6 +86,9 @@ class WebLogins(context: Context) {
         cookiesOf(origin).flush()
     }
 
+    /** The cookies the app at [url] would send along with a request for [file]. */
+    fun cookies(url: String, file: String): String? = originOf(url)?.let { cookiesOf(it).getCookie(file) }
+
     /** Call when the app at [url] is closed for good: it keeps its login, or loses it if logins aren't remembered. */
     fun closed(url: String) {
         val origin = originOf(url) ?: return

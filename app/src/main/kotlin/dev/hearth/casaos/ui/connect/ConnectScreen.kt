@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Radar
@@ -82,16 +84,24 @@ import dev.hearth.casaos.data.CasaException
 import dev.hearth.casaos.data.FoundServer
 import dev.hearth.casaos.data.ServerFinder
 import dev.hearth.casaos.data.ServerProfile
+import dev.hearth.casaos.data.Tailnet
+import dev.hearth.casaos.data.TailnetPhase
+import dev.hearth.casaos.data.TailnetState
 import dev.hearth.casaos.data.TwoFactorChallenge
 import dev.hearth.casaos.data.mergeFound
+import dev.hearth.casaos.data.tailnetProblem
 import dev.hearth.casaos.ui.components.ListGroup
 import dev.hearth.casaos.ui.components.ListRow
 import dev.hearth.casaos.ui.components.SectionHeader
 import dev.hearth.casaos.ui.servers.ServerRow
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import dev.hearth.casaos.ui.components.readableWidth
@@ -108,6 +118,9 @@ data class ConnectState(
     val found: List<FoundServer> = emptyList(),
     /** Why the last search came back empty, if it did. */
     val findResult: FindResult? = null,
+    /** The same for the tailnet, once Hearth is signed in to Tailscale. */
+    val findingOnTailnet: Boolean = false,
+    val noneOnTailnet: Boolean = false,
     /** Set once the password was right on a ReCasaOS account with two-factor sign-in: the form asks for [code]. */
     val twoFactor: TwoFactorChallenge? = null,
     val code: String = "",
@@ -117,19 +130,45 @@ data class ConnectState(
 
 enum class FindResult { NoneFound, NotOnWifi }
 
-/** [prefill] is a saved server to sign in to again; its address and username start filled in. */
+private const val APPROVAL_POLL_MS = 5_000L
+
+/**
+ * [prefill] is a saved server to sign in to again; its address and username start filled in. [tailnet] is Hearth's own
+ * Tailscale, for reaching a server that isn't on this network, and [tailnetFinder] finds the ones on it.
+ */
 class ConnectViewModel(
     private val client: CasaClient,
     prefill: ServerProfile?,
     private val finder: ServerFinder? = null,
+    val tailnet: Tailnet? = null,
+    private val tailnetFinder: ServerFinder? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(ConnectState(server = prefill?.address.orEmpty(), username = prefill?.username.orEmpty()))
     val state: StateFlow<ConnectState> = _state.asStateFlow()
     private var findJob: Job? = null
+    private var tailnetJob: Job? = null
 
     init {
         // A new user has nothing typed yet, so start looking right away.
-        if (prefill == null) find()
+        if (prefill == null) {
+            find()
+            findOnTailnet()
+        }
+        if (tailnet != null) {
+            viewModelScope.launch { tailnet.signInFinished.collect { findOnTailnet() } }
+            // An approval can take long after signing in, with Hearth closed and opened again in between.
+            viewModelScope.launch {
+                var waited = false
+                tailnet.state.map { it.phase }.distinctUntilChanged().collectLatest { phase ->
+                    if (phase == TailnetPhase.On && waited) findOnTailnet()
+                    waited = phase == TailnetPhase.Approval
+                    while (waited) {
+                        delay(APPROVAL_POLL_MS)
+                        tailnet.refresh()
+                    }
+                }
+            }
+        }
     }
 
     /** Looks for CasaOS servers on the local network. With exactly one found and no address typed, fills it in. */
@@ -138,21 +177,57 @@ class ConnectViewModel(
         if (findJob?.isActive == true) return
         val flow = finder.find()
         if (flow == null) {
-            _state.update { it.copy(finding = false, found = emptyList(), findResult = FindResult.NotOnWifi) }
+            _state.update { s -> s.copy(finding = false, found = s.found.filter { it.onTailnet }, findResult = FindResult.NotOnWifi) }
             return
         }
-        _state.update { it.copy(finding = true, found = emptyList(), findResult = null) }
+        _state.update { s -> s.copy(finding = true, found = s.found.filter { it.onTailnet }, findResult = null) }
         findJob = viewModelScope.launch {
             flow.collect { server -> _state.update { it.copy(found = mergeFound(it.found, server)) } }
             _state.update { s ->
-                val only = s.found.singleOrNull()
+                val here = s.found.filter { !it.onTailnet }
+                val only = here.singleOrNull()
                 s.copy(
                     finding = false,
-                    findResult = if (s.found.isEmpty()) FindResult.NoneFound else null,
+                    findResult = if (here.isEmpty()) FindResult.NoneFound else null,
                     server = if (only != null && s.server.isBlank()) only.address else s.server,
                 )
             }
         }
+    }
+
+    /** Looks for CasaOS servers on the tailnet, if Hearth is signed in to Tailscale, and fills in the only one there is. */
+    fun findOnTailnet() {
+        if (tailnetJob?.isActive == true) return
+        val flow = tailnetFinder?.find() ?: return
+        _state.update { s -> s.copy(findingOnTailnet = true, found = s.found.filter { !it.onTailnet }, noneOnTailnet = false) }
+        tailnetJob = viewModelScope.launch {
+            flow.collect { server -> _state.update { it.copy(found = mergeFound(it.found, server)) } }
+            _state.update { s ->
+                val (there, here) = s.found.partition { it.onTailnet }
+                val only = there.singleOrNull()
+                // Over an address that was filled in the same way, but not over one that was typed.
+                val typed = s.server.isNotBlank() && here.none { it.address == s.server }
+                s.copy(
+                    findingOnTailnet = false,
+                    noneOnTailnet = there.isEmpty(),
+                    server = if (only != null && !typed) only.address else s.server,
+                )
+            }
+        }
+    }
+
+    /** Signs Hearth out of Tailscale, and takes the servers found there off the list. */
+    fun signOutOfTailscale() {
+        val tailnet = tailnet ?: return
+        tailnetJob?.cancel()
+        _state.update { s ->
+            val there = s.found.filter { it.onTailnet }
+            s.copy(
+                findingOnTailnet = false, noneOnTailnet = false, found = s.found - there.toSet(),
+                server = if (there.any { it.address == s.server }) "" else s.server,
+            )
+        }
+        viewModelScope.launch { tailnet.signOut() }
     }
 
     /** Fills the form in for a saved server that's signed out. */
@@ -185,7 +260,7 @@ class ConnectViewModel(
             } catch (e: CasaException.SignInExpired) {
                 _state.update { it.copy(loading = false, twoFactor = null, code = "", error = e.message) }
             } catch (e: CasaException) {
-                _state.update { it.copy(loading = false, code = "", error = e.message) }
+                _state.update { it.copy(loading = false, code = "", error = e.tailnetProblem?.messageBySignIn ?: e.message) }
             }
         }
     }
@@ -297,6 +372,17 @@ fun ConnectScreen(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 )
                 FoundServers(state, onFind = viewModel::find, onPick = { viewModel.onServer(it.address) })
+                viewModel.tailnet?.let { tailnet ->
+                    val signIn by tailnet.state.collectAsStateWithLifecycle()
+                    TailscaleSignIn(
+                        signIn, state.findingOnTailnet, state.noneOnTailnet,
+                        onSignIn = tailnet::signIn,
+                        onOpenPage = tailnet::openSignInPage,
+                        onCancel = tailnet::cancelSignIn,
+                        onFind = viewModel::findOnTailnet,
+                        onSignOut = viewModel::signOutOfTailscale,
+                    )
+                }
                 OutlinedTextField(
                     value = state.username,
                     onValueChange = viewModel::onUsername,
@@ -460,7 +546,8 @@ private fun FoundServers(state: ConnectState, onFind: () -> Unit, onPick: (Found
                     val picked = server.address.equals(state.server.trim(), ignoreCase = true)
                     ListRow(
                         server.address,
-                        subtitle = server.ip.takeIf { it != server.address },
+                        subtitle = listOfNotNull("Tailscale".takeIf { server.onTailnet }, server.ip.takeIf { it != server.address })
+                            .joinToString(" · ").ifEmpty { null },
                         icon = Icons.Rounded.Dns,
                         trailing = if (picked) { { Icon(Icons.Rounded.Check, "Selected", tint = MaterialTheme.colorScheme.primary) } } else null,
                         onClick = { onPick(server) },
@@ -469,4 +556,76 @@ private fun FoundServers(state: ConnectState, onFind: () -> Unit, onPick: (Found
             }
         }
     }
+}
+
+/**
+ * Signing in to Tailscale right in Hearth, for a server that's reached over a tailnet: then the phone needs neither
+ * the Tailscale app nor its VPN. Once signed in, it says what was found on the tailnet.
+ */
+@Composable
+private fun TailscaleSignIn(
+    tailnet: TailnetState,
+    finding: Boolean,
+    noneFound: Boolean,
+    onSignIn: () -> Unit,
+    onOpenPage: () -> Unit,
+    onCancel: () -> Unit,
+    onFind: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    @Composable
+    fun Note(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) =
+        Text(text, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium, color = color)
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (tailnet.phase) {
+            TailnetPhase.Off -> {
+                TextButton(onClick = onSignIn) {
+                    Icon(Icons.Rounded.Hub, null, Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text("Sign in with Tailscale")
+                }
+                Note("Away from home? Reach your server over Tailscale, without the Tailscale app.")
+            }
+
+            TailnetPhase.Starting, TailnetPhase.SignIn, TailnetPhase.Approval -> {
+                Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(signInText(tailnet.phase), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                FlowRow {
+                    if (tailnet.phase == TailnetPhase.SignIn) TextButton(onClick = onOpenPage) { Text("Open the page again") }
+                    if (tailnet.phase == TailnetPhase.Approval) TextButton(onClick = onSignOut) { Text("Sign out of Tailscale") }
+                    else TextButton(onClick = onCancel) { Text("Cancel") }
+                }
+            }
+
+            TailnetPhase.On -> {
+                TextButton(onClick = if (tailnet.signInEnded) onSignIn else onFind, enabled = !finding) {
+                    if (finding) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    else Icon(Icons.Rounded.Hub, null, Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        when {
+                            finding -> "Looking on your tailnet…"
+                            tailnet.signInEnded -> "Sign in to Tailscale again"
+                            else -> "Find servers on your tailnet"
+                        },
+                    )
+                }
+                if (noneFound && tailnet.problem == null) {
+                    Note("No CasaOS server found on your tailnet. If yours has Tailscale and uses another port, type its name and port, like casaos:8080.")
+                }
+                if (!finding) TextButton(onClick = onSignOut) { Text("Sign out of Tailscale") }
+            }
+        }
+        if (tailnet.problem != null && !finding) Note(tailnet.problem.messageBySignIn, MaterialTheme.colorScheme.error)
+    }
+}
+
+/** What a sign-in to Tailscale that's under way waits for. */
+internal fun signInText(phase: TailnetPhase): String = when (phase) {
+    TailnetPhase.SignIn -> "Sign in on the Tailscale page that opened, then come back here."
+    TailnetPhase.Approval -> "Waiting for an admin to approve Hearth in Tailscale's admin console."
+    else -> "Connecting to Tailscale…"
 }

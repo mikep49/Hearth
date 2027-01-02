@@ -95,7 +95,7 @@ internal fun TailscaleSheetContent(
 ) {
     val server = state.server
     val status = (server as? ServerTailscale.Ready)?.status
-    val me = status?.deviceWith(state.phone.addresses)
+    val me = status?.deviceWith(state.ownAddresses)
     val summary = connectionSummary(host, state, me)
 
     Column(
@@ -160,7 +160,7 @@ private fun PathCard(host: String, state: TailscaleState, status: TailscaleStatu
         PathKind.Unknown -> MaterialTheme.colorScheme.outline
     }
     val phoneName = me?.name ?: "This phone"
-    val phoneAddress = state.phone.address ?: "Tailscale off"
+    val phoneAddress = state.ownAddress ?: "Tailscale off"
     // Until the server's Tailscale answers, its address as typed at sign-in stands in, with the name's first part above it.
     val serverName = status?.self?.name ?: if (isIpAddress(host)) host else host.substringBefore('.')
     val serverAddress = status?.self?.address ?: host.takeIf { it != serverName }

@@ -1,8 +1,10 @@
 package dev.hearth.casaos.ui.components
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.FileUriExposedException
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
@@ -27,6 +29,17 @@ fun Context.openInBrowser(url: String) {
     if (!tryStartActivity(intent)) {
         Toast.makeText(this, "There's no browser on this phone. Install one or turn one on.", Toast.LENGTH_LONG).show()
     }
+}
+
+/**
+ * Opens the page to sign in to Tailscale on over Hearth, as a tab of the phone's browser with the accounts that are
+ * signed in there. Browsers that can't do that open it as usual. Not inside Hearth: some accounts, Google's for one,
+ * don't let you sign in there, and no one should have to type their password into another app.
+ */
+fun Activity.openSignInPage(url: String) {
+    // What makes it a Custom Tab is this extra, even without a session. https://developer.chrome.com/docs/android/custom-tabs
+    val session = Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) }
+    if (!tryStartActivity(Intent(Intent.ACTION_VIEW, url.toUri()).putExtras(session))) openInBrowser(url)
 }
 
 private inline fun opens(open: () -> Unit): Boolean = try {
